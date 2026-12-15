@@ -160,3 +160,5 @@ Shortcuts (Common.swift HotKeys), the import button and J K L each have their ow
 modules/input-taps.md). Their callbacks ask the system nothing: ResolveWatch keeps "running" and "in front" ready. The shortcut and J K L taps are on
 only while Resolve runs, the import button only while Resolve is in front. J K L: the callback keeps the keys, the focus is lent on the main thread
 afterwards. The app asks to update at start (app/Updater.swift).
+
+Installed 15.12.2026 in /Applications (the version before: ~/Backups/INPUT_TAPS_2026-12-15).
