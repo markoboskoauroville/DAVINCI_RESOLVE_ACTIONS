@@ -43,6 +43,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
         pages.onChange = { [weak self] in self?.paint() }
         display.onChange = { [weak self] in self?.paint() }
         hang.onChange = { [weak self] in self?.paint() }
+        ResolveWatch.shared.start()
         pages.setOn(on["pages"]!); display.on = on["display"]!; importer.setOn(on["import"]!); jkl.setOn(on["jkl"]!)
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
@@ -69,6 +70,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
         rebindKeys()
         if resolveApp() != nil { display.read() }
         paint()
+        Updater.checkAtStart()
     }
 
     func setModule(_ k: String, _ v: Bool) {

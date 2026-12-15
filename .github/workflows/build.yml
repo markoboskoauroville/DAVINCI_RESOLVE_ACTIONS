@@ -16,6 +16,11 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Tap tests (kit tap-guard)
+        run: |
+          mkdir -p build
+          swiftc -O -swift-version 5 -parse-as-library app/TapGuard.swift tests/TapGuardTests.swift -o build/tap_tests
+          build/tap_tests
       - name: Build
         run: SIGN=- NO_INSTALL=1 ./build.sh
       - name: Pack

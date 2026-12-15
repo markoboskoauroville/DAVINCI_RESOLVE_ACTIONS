@@ -154,3 +154,9 @@ rule: MANTRA_MANIFEST modules/resolve-router.md.
 
 ## Menu-bar hover card and pipes (v24, 16.11.2026)
 Marko: "with all my apps on the menu bar, make a comprehensive pop-up menu. When I hover over, I want to see what is it and what is it doing." and "for my apps always make a pipes before and after so I know where one app ends and other begins." `app/HoverCard.swift` is the shared kit file (MANTRA_MANIFEST kits/menubar-hover, rule modules/menubar-hover.md): hovering the item about 0.4 s shows a card with name, what it is, state and live lines; a thin grey pipe stands before and after the visible title. The app supplies its lines in the `HoverCard.attach(...)` closure. Test without a mouse: launch with `--hovercard-shot`. Change the lines in the app; change the module only in the kit.
+
+## v25 (15.12.2026): the three event taps off the main thread
+Shortcuts (Common.swift HotKeys), the import button and J K L each have their own thread (app/TapGuard.swift, kit tap-guard, MANTRA_MANIFEST
+modules/input-taps.md). Their callbacks ask the system nothing: ResolveWatch keeps "running" and "in front" ready. The shortcut and J K L taps are on
+only while Resolve runs, the import button only while Resolve is in front. J K L: the callback keeps the keys, the focus is lent on the main thread
+afterwards. The app asks to update at start (app/Updater.swift).

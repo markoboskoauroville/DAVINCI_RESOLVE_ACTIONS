@@ -47,17 +47,23 @@ final class JKLModule: ObservableObject {
     static var shared: JKLModule!
     @Published var tapOK = false
     @Published var said = ""
-    var tap: CFMachPort?; var source: CFRunLoopSource?
+    // v25 (15.12.2026): its own thread, on only while the module is on and Resolve runs. The callback only decides and keeps
+    // the keys; lending the focus (window list, SkyLight) happens on the main thread afterwards.
+    private lazy var tap = TapGuard("resolve jkl", types: [.keyDown, .keyUp], log: { t in DispatchQueue.global().async { log(t) } },
+                                    onGap: { DispatchQueue.main.async { JKLModule.shared.endLend(giveBack: true) } }) { [weak self] type, ev in self?.handle(type, ev) ?? false }
+    private let lock = NSLock()
+    private var lent = false, turn = 0       // under lock: the focus is (being) lent; which lend it is
     var on = false
     var retry: Timer?
     var lentFrom: NSRunningApplication?      // the app he was in while Resolve holds the focus for J K L
-    var ready = false                        // Resolve is active: the keys go to it the normal way
-    var queue: [CGEvent] = []                // keys pressed before Resolve was ready
-    var down: Set<Int64> = []
+    private var ready = false                // under lock: Resolve is active: the keys go to it the normal way
+    private var queue: [CGEvent] = []        // under lock: keys pressed before Resolve was ready
+    private var down: Set<Int64> = []        // under lock
     var back: DispatchWorkItem?
 
     init() {
         JKLModule.shared = self
+        ResolveWatch.shared.onChange.append { [weak self] in self?.follow() }
         // a click into another app, or ⌘Tab, ends the lend: nothing to give back
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let self = self, self.lentFrom != nil, let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
@@ -67,62 +73,64 @@ final class JKLModule: ObservableObject {
 
     func setOn(_ v: Bool) {
         on = v
-        if v { startTap(); retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in if self?.tap == nil { self?.startTap() } } }
-        else { retry?.invalidate(); stopTap(); endLend(giveBack: true) }
+        if v { startTap(); retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in if self?.tap.made == false { self?.startTap() } } }
+        else { retry?.invalidate(); tap.stop(); endLend(giveBack: true) }
     }
-    func startTap() {
-        guard tap == nil else { return }
-        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
-        let cb: CGEventTapCallBack = { _, type, ev, _ in JKLModule.shared.handle(type, ev) }
-        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                        eventsOfInterest: CGEventMask(mask), callback: cb, userInfo: nil) else { tapOK = false; return }
-        let s = CFMachPortCreateRunLoopSource(nil, t, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes); CGEvent.tapEnable(tap: t, enable: true)
-        tap = t; source = s; tapOK = true
-    }
-    func stopTap() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
-        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
-        tap = nil; source = nil
-    }
+    func startTap() { tapOK = tap.start(); follow() }
+    private func follow() { if tap.made { tap.enable(on && ResolveWatch.shared.pid != 0) } }
 
-    // runs on the main run loop for every key on the Mac: quick, and only J K L are ever kept
-    func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return Unmanaged.passUnretained(ev) }
+    /// on the tap's own thread; true = swallowed. Only J K L are ever kept, and the one other key that ends a lend.
+    private func handle(_ type: CGEventType, _ ev: CGEvent) -> Bool {
         let code = ev.getIntegerValueField(.keyboardEventKeycode)
         let isJKL = JKL_CODES[code] != nil && ev.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
-        if lentFrom != nil {
+        let front = ResolveWatch.shared.front
+        // a shortcut of ours (⌥` for the pages) is for Resolve, which holds the focus: it stays lent (22.10.2026)
+        let ours = !isJKL && HotKeys.shared.match(ev) != nil
+        lock.lock(); defer { lock.unlock() }
+        if lent {
             if isJKL {
                 if type == .keyDown { down.insert(code) } else { down.remove(code) }
-                schedule()
-                if ready { return Unmanaged.passUnretained(ev) }              // Resolve is active: its own keys
-                if let c = ev.copy() { queue.append(c) }; return nil
+                DispatchQueue.main.async { self.schedule() }
+                if ready { return false }                                 // Resolve is active: its own keys
+                if let c = ev.copy() { queue.append(c) }
+                return true
             }
-            // a shortcut of ours (⌥` for the pages) is for Resolve, which holds the focus: it stays lent (22.10.2026)
-            if HotKeys.shared.match(ev) != nil { return Unmanaged.passUnretained(ev) }
+            if ours || type != .keyDown { return false }
             // another key: his app gets the focus back and the key with it
-            if type == .keyDown, let to = lentFrom, let c = ev.copy() {
-                endLend(giveBack: true)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { c.postToPid(to.processIdentifier) }
-                return nil
+            guard let c = ev.copy() else { return false }
+            clear()
+            DispatchQueue.main.async {
+                let to = self.lentFrom ?? NSWorkspace.shared.frontmostApplication
+                self.endLend(giveBack: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { if let to = to { c.postToPid(to.processIdentifier) } }
             }
-            return Unmanaged.passUnretained(ev)
+            return true
         }
-        guard isJKL, on, let resolve = resolveApp(), !resolveFront() else { return Unmanaged.passUnretained(ev) }
-        guard type == .keyDown, let c = ev.copy() else { return nil }       // a lone key up from before: dropped
-        lend(to: resolve); down.insert(code); queue.append(c); schedule()
-        return nil
+        guard isJKL, !front else { return false }
+        guard type == .keyDown, let c = ev.copy() else { return true }    // a lone key up from before: dropped
+        lent = true; turn += 1; ready = false; queue = [c]; down = [code]
+        let mine = turn
+        DispatchQueue.main.async { self.lend(mine); self.schedule() }
+        return true
     }
+    /// with the lock held
+    private func clear() { lent = false; ready = false; queue = []; down = []; turn += 1 }
 
-    func lend(to resolve: NSRunningApplication) {
-        lentFrom = NSWorkspace.shared.frontmostApplication; ready = false
+    private func lend(_ mine: Int) {
+        lock.lock(); let still = lent && turn == mine; lock.unlock()
+        guard still else { return }
+        guard let resolve = resolveApp() else { endLend(giveBack: false); return }
+        lentFrom = NSWorkspace.shared.frontmostApplication
         focusWithoutRaise(resolve)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-            guard let self = self, self.lentFrom != nil else { return }
-            self.ready = true
-            for e in self.queue { e.postToPid(resolve.processIdentifier) }
-            self.said = "Resolve: " + self.queue.filter { $0.type == .keyDown }.compactMap { JKL_CODES[$0.getIntegerValueField(.keyboardEventKeycode)] }.joined(separator: " ")
-            self.queue = []
+            guard let self = self else { return }
+            self.lock.lock()
+            guard self.lent, self.turn == mine else { self.lock.unlock(); return }
+            let keys = self.queue
+            for e in keys { e.postToPid(resolve.processIdentifier) }      // under the lock: the next key comes after these
+            self.queue = []; self.ready = true
+            self.lock.unlock()
+            self.said = "Resolve: " + keys.filter { $0.type == .keyDown }.compactMap { JKL_CODES[$0.getIntegerValueField(.keyboardEventKeycode)] }.joined(separator: " ")
         }
     }
     // FOCUS_BACK seconds after the last J K L, with none held, his app gets the focus back
@@ -130,13 +138,15 @@ final class JKLModule: ObservableObject {
         back?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            if self.down.isEmpty { self.endLend(giveBack: true) } else { self.schedule() }
+            self.lock.lock(); let none = self.down.isEmpty; self.lock.unlock()
+            if none { self.endLend(giveBack: true) } else { self.schedule() }
         }
         back = w; DispatchQueue.main.asyncAfter(deadline: .now() + FOCUS_BACK, execute: w)
     }
     func endLend(giveBack: Bool) {
         back?.cancel(); back = nil
-        let from = lentFrom; lentFrom = nil; ready = false; queue = []; down = []
+        let from = lentFrom; lentFrom = nil
+        lock.lock(); clear(); lock.unlock()
         if giveBack, let a = from, !a.isTerminated, a.bundleIdentifier != BUNDLE { focusWithoutRaise(a) }
     }
 }

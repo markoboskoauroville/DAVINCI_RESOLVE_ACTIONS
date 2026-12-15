@@ -4,7 +4,8 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-let VERSION = 24
+let VERSION = 25
+let APP_NAME = "DaVinci Resolve Actions"
 let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ACTIONS/releases/latest"
 let BUNDLE = "com.blackmagic-design.DaVinciResolve"
 let PYTHON = NSHomeDirectory() + "/.pyenv/versions/3.10.14/bin/python3"
@@ -79,6 +80,30 @@ let SETTINGS = JSONFile("resolve-actions.json")     // which modules are on, the
 
 func resolveApp() -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: BUNDLE).first }
 func resolveFront() -> Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == BUNDLE }
+
+// v25 (15.12.2026): is Resolve running, is it in front: kept ready for the event taps, whose callbacks must not ask the
+// system anything (MANTRA_MANIFEST modules/input-taps.md). Read on any thread, written on the main one.
+final class ResolveWatch {
+    static let shared = ResolveWatch()
+    private let lock = NSLock()
+    private var isFront = false, process: pid_t = 0
+    var onChange: [() -> Void] = []
+    var front: Bool { lock.lock(); defer { lock.unlock() }; return isFront }
+    var pid: pid_t { lock.lock(); defer { lock.unlock() }; return process }       // 0 = not running
+    func start() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.look() }
+        }
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.look() }
+        look()
+    }
+    func look() {
+        let a = resolveApp(), p = a?.isTerminated == false ? a!.processIdentifier : 0, f = resolveFront()
+        lock.lock(); let changed = p != process || f != isFront; process = p; isFront = f; lock.unlock()
+        if changed { onChange.forEach { $0() } }
+    }
+}
 
 // the router (resolve_router.py): the one connection to Resolve, for this app and every Claude session
 var ROUTER_PORT = 8940
@@ -172,9 +197,12 @@ final class HotKeys {
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var actions: [UInt32: () -> Void] = [:]
     private var next: UInt32 = 1
-    private var wanted: [(Chord, () -> Void)] = []
-    private var tap: CFMachPort?
-    private var kept: Set<Int64> = []                // keys whose down was ours: their up is ours too
+    private let lock = NSLock()
+    private var wanted: [(Chord, () -> Void)] = []   // under lock
+    private var kept: Set<Int64> = []                // under lock: keys whose down was ours: their up is ours too
+    // v25: its own thread, on only while Resolve runs and there are shortcuts
+    private lazy var tap = TapGuard("resolve shortcuts", types: [.keyDown, .keyUp], log: { t in DispatchQueue.global().async { log(t) } },
+                                    onGap: { [weak self] in self?.forget() }) { [weak self] type, ev in self?.handle(type, ev) ?? false }
     init() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, ev, _ in
@@ -183,42 +211,45 @@ final class HotKeys {
             DispatchQueue.main.async { HotKeys.shared.actions[id.id]?() }
             return noErr
         }, 1, &spec, nil, nil)
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in if HotKeys.shared.tap == nil { HotKeys.shared.startTap() } }
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in if !HotKeys.shared.tap.made { HotKeys.shared.startTap() } }
+        ResolveWatch.shared.onChange.append { [weak self] in self?.follow() }
     }
-    var viaTap: Bool { tap != nil }
+    var viaTap: Bool { tap.made }
     // the whole set, said again whenever a module or a shortcut changes
-    func set(_ list: [(Chord, () -> Void)]) { wanted = list; startTap(); if resolveFront() { arm() } }
+    func set(_ list: [(Chord, () -> Void)]) { lock.lock(); wanted = list; lock.unlock(); startTap(); follow(); if resolveFront() { arm() } }
     func startTap() {
-        guard tap == nil else { return }
-        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
-        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                        eventsOfInterest: CGEventMask(mask), callback: { _, type, ev, _ in HotKeys.shared.handle(type, ev) },
-                                        userInfo: nil) else { return }
-        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes)
-        CGEvent.tapEnable(tap: t, enable: true); tap = t; disarm(); log("shortcuts by event tap")
+        guard !tap.made, tap.start() else { return }
+        disarm(); follow(); log("shortcuts by event tap")
     }
+    private func follow() {
+        lock.lock(); let any = !wanted.isEmpty; lock.unlock()
+        if tap.made { tap.enable(any && ResolveWatch.shared.pid != 0) }
+    }
+    private func forget() { lock.lock(); kept.removeAll(); lock.unlock() }
+    /// any thread
     func match(_ ev: CGEvent) -> (() -> Void)? {
         let code = ev.getIntegerValueField(.keyboardEventKeycode)
         let mods = ev.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        lock.lock(); defer { lock.unlock() }
         return wanted.first { Int64($0.0.key) == code && $0.0.flags == mods }?.1
     }
-    func toResolve(_ ev: CGEvent) -> Bool {
-        if resolveFront() { return true }
+    private func toResolve(_ ev: CGEvent) -> Bool {
+        if ResolveWatch.shared.front { return true }
         let pid = ev.getIntegerValueField(.eventTargetUnixProcessID)
-        return pid != 0 && Int64(resolveApp()?.processIdentifier ?? -1) == pid
+        return pid != 0 && Int64(ResolveWatch.shared.pid) == pid
     }
-    private func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return Unmanaged.passUnretained(ev) }
+    /// on the tap's own thread; true = swallowed
+    private func handle(_ type: CGEventType, _ ev: CGEvent) -> Bool {
         let code = ev.getIntegerValueField(.keyboardEventKeycode)
-        if type == .keyUp { return kept.remove(code) != nil ? nil : Unmanaged.passUnretained(ev) }
-        guard let f = match(ev), toResolve(ev) else { return Unmanaged.passUnretained(ev) }
-        kept.insert(code)
+        if type == .keyUp { lock.lock(); defer { lock.unlock() }; return kept.remove(code) != nil }
+        guard let f = match(ev), toResolve(ev) else { return false }
+        lock.lock(); kept.insert(code); lock.unlock()
         if ev.getIntegerValueField(.keyboardEventAutorepeat) == 0 { DispatchQueue.main.async(execute: f) }
-        return nil
+        return true
     }
     // Carbon, only while there is no tap
     func arm() {
-        guard tap == nil else { return }
+        guard !tap.made else { return }
         disarm()
         for (c, f) in wanted {
             var ref: EventHotKeyRef?

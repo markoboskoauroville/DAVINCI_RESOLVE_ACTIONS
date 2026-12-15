@@ -8,47 +8,46 @@ let IMPORT_FILE = JSONFile("importbutton.json")
 
 final class ImportModule: ObservableObject {
     static var shared: ImportModule!
-    @Published var button = max(3, IMPORT_FILE.read()["button"] as? Int ?? 4)
+    @Published var button = max(3, IMPORT_FILE.read()["button"] as? Int ?? 4) { didSet { publish() } }
     @Published var keys = (IMPORT_FILE.read()["keys"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "cmd+I"
-    @Published var learning = false
+    @Published var learning = false { didSet { publish() } }
     @Published var tapOK = false
     @Published var said = ""
-    var tap: CFMachPort?; var source: CFRunLoopSource?
+    // v25: its own thread, on only while Resolve is in front or a button is being learned
+    private lazy var tap = TapGuard("resolve import button", types: [.otherMouseDown, .otherMouseUp], log: { t in DispatchQueue.global().async { log(t) } }) { [weak self] type, ev in self?.handle(type, ev) ?? false }
+    private let lock = NSLock()
+    private var plan = (button: 4, learning: false), eaten = Set<Int>()      // under lock
     var on = false
     var retry: Timer?
 
-    init() { ImportModule.shared = self }
+    init() { ImportModule.shared = self; ResolveWatch.shared.onChange.append { [weak self] in self?.publish() } }
 
     func setOn(_ v: Bool) {
         on = v
-        if v { startTap(); retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in if self?.tap == nil { self?.startTap() } } }
-        else { retry?.invalidate(); stopTap() }
+        if v { startTap(); retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in if self?.tap.made == false { self?.startTap() } } }
+        else { retry?.invalidate(); tap.stop() }
     }
-    func startTap() {
-        guard tap == nil else { return }
-        let mask = (1 << CGEventType.otherMouseDown.rawValue) | (1 << CGEventType.otherMouseUp.rawValue)
-        let cb: CGEventTapCallBack = { _, type, ev, _ in ImportModule.shared.handle(type, ev) }
-        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                        eventsOfInterest: CGEventMask(mask), callback: cb, userInfo: nil) else { tapOK = false; return }
-        let s = CFMachPortCreateRunLoopSource(nil, t, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes); CGEvent.tapEnable(tap: t, enable: true)
-        tap = t; source = s; tapOK = true
+    func startTap() { tapOK = tap.start(); publish() }
+    /// main thread: what the tap decides from
+    private func publish() {
+        lock.lock(); plan = (button, learning); let want = learning || !eaten.isEmpty; lock.unlock()
+        if tap.made { tap.enable(want || ResolveWatch.shared.front) }
     }
-    func stopTap() {
-        if let t = tap { CGEvent.tapEnable(tap: t, enable: false) }
-        if let s = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
-        tap = nil; source = nil
-    }
-    func handle(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return Unmanaged.passUnretained(ev) }
+    /// on the tap's own thread; true = swallowed
+    private func handle(_ type: CGEventType, _ ev: CGEvent) -> Bool {
         let n = Int(ev.getIntegerValueField(.mouseEventButtonNumber)) + 1
-        if learning {
-            if type == .otherMouseDown { DispatchQueue.main.async { self.button = n; IMPORT_FILE.change { $0["button"] = n }; self.learning = false; self.said = "mouse button \(n) is Import Media in Resolve" } }
-            return nil
+        let front = ResolveWatch.shared.front
+        lock.lock(); defer { lock.unlock() }
+        if type == .otherMouseUp { return eaten.remove(n) != nil }
+        if plan.learning {
+            plan.learning = false; eaten.insert(n)
+            DispatchQueue.main.async { self.button = n; IMPORT_FILE.change { $0["button"] = n }; self.learning = false; self.said = "mouse button \(n) is Import Media in Resolve" }
+            return true
         }
-        guard n == button, resolveFront() else { return Unmanaged.passUnretained(ev) }
-        if type == .otherMouseDown { DispatchQueue.main.async { self.press() } }
-        return nil
+        guard n == plan.button, front else { return false }
+        eaten.insert(n)
+        DispatchQueue.main.async { self.press() }
+        return true
     }
     func press() { if let app = resolveApp() { Chord(keys)?.send(to: app) } }
     func learn() {

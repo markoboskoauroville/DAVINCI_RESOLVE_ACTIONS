@@ -56,3 +56,5 @@ steps.py keys its state on the run id the app writes, never on module state alon
 
 ## Lesson: hover card and pipes (16.11.2026)
 Poll the mouse (macOS draws a status item once per display, only one copy owns the button, so a tracking area misses the other display). The panel needs `titleVisibility = .hidden` for the one-title guard. A non-activating NSPanel at statusBar+1 never takes focus. Pipes for text items: attributed title; for icon items: pipedIcon + rightPipe; for view items: drawPipes or PipesView.
+
+- 15.12.2026: frontmostApplication, runningApplications and the window list do not belong in an event tap's callback: ResolveWatch keeps the answer ready.

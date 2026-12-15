@@ -218,3 +218,9 @@ OFF, TOP, PERMISSIONS and ✕ carry Accessibility identifiers. Checked at the mi
 
 16.11.2026 (Marko, 16.11.2026): "Please with all my apps on the menu bar, make a comprehensive pop-up menu. When I hover over, I want to see what is it and what is it doing." and "for my apps always make a pipes before and after so I know where one app ends and other begins."
 **Status:** saved first; building in v24 (HoverCard kit: hover card and grey pipes).
+
+## 15.12.2026: v25
+> "Any other suspects which can cause this kind of delays and problems you simply need to check the code and fix the bugs with your worker."
+
+Three taps ran on the main thread; now each has its own. **To try by hand:** J K L from another app, a quick J then a letter, Option + ` for the pages, the thumb button.
+**Status:** pushed, built by GitHub; installed when the master releases the Mac.
