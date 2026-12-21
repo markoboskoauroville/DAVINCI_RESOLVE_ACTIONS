@@ -8,7 +8,7 @@ Why: every app and every Claude session opened its own connection to Resolve. Wh
 main thread spinning after clips on the open timeline were overwritten), each call hung forever, the callers piled up
 (six stuck pythons), and none of them could tell busy from broken.
 
-What it is: one process, started by DaVinci Resolve Actions (Mantra) and ending with it. It keeps the only connection
+What it is: one process, started by DaVinci Resolve Assistant (Mantra) and ending with it. It keeps the only connection
 in a child worker, runs the calls one at a time (a page switch goes before a session's job), gives each a timeout, and
 when Resolve does not answer it kills the worker, says BUSY to everyone at once, and probes until Resolve is back.
 

@@ -50,15 +50,17 @@ enum Updater {
         let dir = cache.appendingPathComponent(tag)
         let zip = dir.appendingPathComponent(Config.asset)
         let unpacked = dir.appendingPathComponent("app")
-        let appName = (Bundle.main.bundlePath as NSString).lastPathComponent
-        let newApp = unpacked.appendingPathComponent(appName)
+        // v26: the app may have a new name in the release (DaVinci Resolve Actions → Assistant): the .app found in the zip
+        func found() -> URL? { (try? fm.contentsOfDirectory(at: unpacked, includingPropertiesForKeys: nil))?.first { $0.pathExtension == "app" } }
+        var newApp = found() ?? unpacked.appendingPathComponent((Bundle.main.bundlePath as NSString).lastPathComponent)
         if !fm.fileExists(atPath: newApp.path) {       // never download the same version twice (SIM data)
             try? fm.removeItem(at: cache)
             try? fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
             guard run(gh, ["release", "download", tag, "--repo", Config.repo, "--pattern", Config.asset,
                            "-D", dir.path, "--clobber"]) != nil,
                   run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path]) != nil,
-                  fm.fileExists(atPath: newApp.path) else { log("download of \(tag) failed"); try? fm.removeItem(at: dir); return nil }
+                  let got = found() else { log("download of \(tag) failed"); try? fm.removeItem(at: dir); return nil }
+            newApp = got
         }
         let notes = ((j["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         log("v\(v) downloaded, asking")
@@ -79,22 +81,25 @@ enum Updater {
 
     /// The swap runs in a detached shell after this app quits; the old copy comes back if anything fails.
     static func install(_ newApp: URL) {
-        let target = Bundle.main.bundlePath
+        // v26: a renamed app goes beside the old one's folder under its new name, and the old one is removed
+        let old = Bundle.main.bundlePath
+        let target = ((old as NSString).deletingLastPathComponent as NSString).appendingPathComponent(newApp.lastPathComponent)
         let script = cache.appendingPathComponent("install.sh")
         let sh = """
         #!/bin/sh
-        T="$1"; N="$2"; P="$3"; S="$4"
+        T="$1"; N="$2"; P="$3"; S="$4"; O="$5"
         while kill -0 "$P" 2>/dev/null; do sleep 0.2; done
         xattr -dr com.apple.quarantine "$N" 2>/dev/null
         codesign --force -s "$S" "$N" || { open "$T"; exit 1; }
-        rm -rf "$T.old"; mv "$T" "$T.old" || { open "$T"; exit 1; }
+        rm -rf "$T.old"; if [ -d "$T" ]; then mv "$T" "$T.old" || { open "$T"; exit 1; }; fi
         if ditto "$N" "$T"; then rm -rf "$T.old"; else rm -rf "$T"; mv "$T.old" "$T"; fi
+        if [ -n "$O" ] && [ "$O" != "$T" ] && [ -d "$T" ]; then rm -rf "$O"; fi
         open "$T"
         """
         do { try sh.write(to: script, atomically: true, encoding: .utf8) } catch { tell("Update failed: \(error)"); return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = [script.path, target, newApp.path, String(getpid()), Config.sign]
+        p.arguments = [script.path, target, newApp.path, String(getpid()), Config.sign, old]
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { tell("Update failed: \(error)"); return }
         log("installing \(newApp.path) over \(target)")

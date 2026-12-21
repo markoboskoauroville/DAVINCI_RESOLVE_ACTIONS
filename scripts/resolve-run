@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-resolve-run: a call into DaVinci Resolve through the router (resolve_router.py, inside DaVinci Resolve Actions), so no
+resolve-run: a call into DaVinci Resolve through the router (resolve_router.py, inside DaVinci Resolve Assistant), so no
 two apps or sessions ever talk to Resolve at once. Marko, 22.10.2026.
 
     resolve-run --who elevate script.py [args]     the file runs with  resolve, project, pm  given; it may set  result
@@ -40,7 +40,7 @@ def ask(method, path, body=None, timeout=70):
     except urllib.error.HTTPError as e:
         return e.code, json.load(e)
     except (urllib.error.URLError, OSError) as e:
-        print('the Resolve router is not running (%s): open DaVinci Resolve Actions (Mantra)' % e, file=sys.stderr)
+        print('the Resolve router is not running (%s): open DaVinci Resolve Assistant (Mantra)' % e, file=sys.stderr)
         sys.exit(4)
 
 

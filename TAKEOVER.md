@@ -79,7 +79,7 @@ a single AppendToTimeline without mediaType lost the linked audio). Next: make i
 
 ## From the former README (9.11.2026)
 
-# DaVinci Resolve Actions (Mantra)
+# DaVinci Resolve Assistant (Mantra), was DaVinci Resolve Actions until v25
 
 **One app for everything that automates DaVinci Resolve.** Marko, 13.10.2026: *"all the scripts related to Davinci
 Resolve need to go under one common software called Davinci Resolve Actions. In the future, we are going to store
@@ -162,3 +162,11 @@ only while Resolve runs, the import button only while Resolve is in front. J K L
 afterwards. The app asks to update at start (app/Updater.swift).
 
 Installed 15.12.2026 in /Applications (the version before: ~/Backups/INPUT_TAPS_2026-12-15).
+
+## 21.12.2026, v26: DaVinci Resolve Assistant, MULTICAM
+Renamed (app file, window, icon, star row); bundle id `community.auroville.davinciresolveactions`, the repository and
+`~/.config/resolve-actions.json` keep the old name, so Accessibility and settings stay. The updater now installs a
+renamed .app and removes the old one. MULTICAM (app/MultiCam.swift, tab MULTICAM, menu "MultiCam on G1–G5", word MC):
+G815 Lights v41 posts `community.auroville.g815.multicam` {key} instead of opening a page while Resolve is in front and
+`modules.multicam` is true; G1/G2 = Timeline > Razor then Edit > Multicam > Next/Previous Angle, G3 = Timeline >
+Multicam Editing, G4/G5 = Next/Previous Angle without a cut. All through Resolve's menu bar (AXPress), no key bindings.

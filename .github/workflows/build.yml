@@ -9,7 +9,7 @@ on:
 permissions:
   contents: write
 env:
-  APP: "DaVinci Resolve Actions (Mantra)"
+  APP: "DaVinci Resolve Assistant (Mantra)"
   VERSION_FILE: app/Common.swift
 jobs:
   build:

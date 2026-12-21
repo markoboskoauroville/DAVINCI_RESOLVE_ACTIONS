@@ -1,11 +1,11 @@
-// What every part of DaVinci Resolve Actions shares: the colours and words of the CAMERA language, the state files,
+// What every part of DaVinci Resolve Assistant shares: the colours and words of the CAMERA language, the state files,
 // Resolve itself, Python, keys and hot keys.
 import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-let VERSION = 25
-let APP_NAME = "DaVinci Resolve Actions"
+let VERSION = 26
+let APP_NAME = "DaVinci Resolve Assistant"
 let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ACTIONS/releases/latest"
 let BUNDLE = "com.blackmagic-design.DaVinciResolve"
 let PYTHON = NSHomeDirectory() + "/.pyenv/versions/3.10.14/bin/python3"
@@ -39,7 +39,7 @@ struct TopWord: View {
             .onAppear { DispatchQueue.main.async { TopWord.float(onTop) } }
     }
     static func float(_ on: Bool) {
-        for w in NSApp.windows where w.title.hasPrefix("DaVinci Resolve Actions") { w.level = on ? .floating : .normal }
+        for w in NSApp.windows where w.title.hasPrefix("DaVinci Resolve Assistant") { w.level = on ? .floating : .normal }
     }
 }
 // every control an Accessibility button (MANTRA_MANIFEST swift-apps.md, "Accessibility built in")

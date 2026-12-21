@@ -45,7 +45,7 @@ final class HangModule: ObservableObject {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 210),
                             styleMask: [.titled, .nonactivatingPanel, .utilityWindow, .resizable],
                             backing: .buffered, defer: false)
-            p.title = "DaVinci Resolve Actions: hang detector"
+            p.title = "DaVinci Resolve Assistant: hang detector"
             p.level = .floating
             p.isFloatingPanel = true
             p.hidesOnDeactivate = false

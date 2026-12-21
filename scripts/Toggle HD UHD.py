@@ -62,7 +62,7 @@ def remember(mode):
 
 
 def paint_badge(r, mode):
-    """The word in the menu bar shows the new mode: DaVinci Resolve Actions (Mantra) follows ~/.config/hdbadge.json.
+    """The word in the menu bar shows the new mode: DaVinci Resolve Assistant (Mantra) follows ~/.config/hdbadge.json.
     (4.11.2026: no Hammerspoon any more, Marko: "stop Hammerspoon from running".)"""
     remember(mode)
 

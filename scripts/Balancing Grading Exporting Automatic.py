@@ -25,7 +25,7 @@ One press, on the current timeline:
      beside the footage. The render starts and the script returns; Resolve shows its progress.
 
 Run it again after a change: the offsets are measured anew, the look and the group are reused. The last printed line
-is what DaVinci Resolve Actions shows.
+is what DaVinci Resolve Assistant shows.
 """
 
 import json

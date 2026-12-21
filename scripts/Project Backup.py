@@ -1,5 +1,5 @@
 """
-Project Backup, a DaVinci Resolve Actions script (Marko, 29.10.2026).
+Project Backup, a DaVinci Resolve Assistant script (Marko, 29.10.2026).
 
     "Export Current Project to a Folder ... collects all the media from the project and the project file itself and
     saves it in a predefined folder ... The project name is the folder name, and inside the folder name is the project
@@ -159,7 +159,7 @@ def trash(paths):
 def main():
     folder, delete_media, delete_project = args()
     if not folder:
-        raise SystemExit('No folder: run Project Backup from DaVinci Resolve Actions, which asks for it')
+        raise SystemExit('No folder: run Project Backup from DaVinci Resolve Assistant, which asks for it')
 
     step('Read the project')
     resolve = get_resolve()

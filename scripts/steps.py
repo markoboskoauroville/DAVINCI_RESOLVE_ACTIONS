@@ -1,4 +1,4 @@
-"""steps.py: an action's steps under the control of DaVinci Resolve Actions (Mantra). Marko, 28.10.2026: "Every action
+"""steps.py: an action's steps under the control of DaVinci Resolve Assistant (Mantra). Marko, 28.10.2026: "Every action
 should have a play button, a next button (in this case, a "Next Step" button), a stop button, and a restart button. When
 I start an action, I still have control over how I run it" and "there should be a status line for each step, the title of
 the step, and I can press Next. If I press Play, I see what's going on."
