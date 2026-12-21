@@ -237,4 +237,4 @@ Reading: G1 = cut to the next angle, G2 = cut to the previous angle (Timeline > 
 Found: the G-keys arrived; Resolve had Edit > Multicam > Next / Previous Angle greyed out, so the menu press did nothing. Now shortcuts in his preset (scripts/resolve_keys_add.py, Resolve closed): ⌘⌥⌃⇧1 Razor, ⌘⌥⌃⇧3 Multicam Editing, ⌘⌥⌃⇧4 Next Angle, ⌘⌥⌃⇧5 Previous Angle; the G-keys send them.
 **Status:** v27 building; shortcuts to be written with Resolve closed, then tested.
 Tested 21.12.2026 on a copy of the timeline (API read of the clip names): G3 mode on; G4 s66 → s75; G5 back to s66; G1 split at the playhead, the right piece s75; G2 split, the right piece s66. Next / Previous Angle do nothing while Multicam Editing is off (Resolve starts with it off): v28 turns it on first.
-**Status:** v27 passed; v28 (mode on first) building.
+**Status:** v28 installed and passed (G4 with Multicam Editing off: mode turned on, s66 → s75), 21.12.2026.
