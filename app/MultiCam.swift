@@ -54,6 +54,12 @@ final class MultiCamModule: ObservableObject {
         work.async { [weak self] in
             guard let self = self else { return }
             var r: String
+            // v28 (21.12.2026, tested): Next / Previous Angle do nothing while Multicam Editing is off (Resolve starts with it
+            // off), so the cut and switch keys turn it on first
+            if [1, 2, 4, 5].contains(k), MultiCamModule.ticked(MENU_MODE) == false {
+                _ = MultiCamModule.keys([KEY_MODE]); Thread.sleep(forTimeInterval: 0.3)
+                DispatchQueue.main.async { self.modeOn = true }
+            }
             switch k {
             case 1: r = MultiCamModule.keys([KEY_RAZOR, KEY_NEXT]); if r.isEmpty { r = "cut, next angle" }
             case 2: r = MultiCamModule.keys([KEY_RAZOR, KEY_PREV]); if r.isEmpty { r = "cut, previous angle" }
