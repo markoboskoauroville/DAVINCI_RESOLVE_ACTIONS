@@ -224,3 +224,9 @@ OFF, TOP, PERMISSIONS and ✕ carry Accessibility identifiers. Checked at the mi
 
 Three taps ran on the main thread; now each has its own. **To try by hand:** J K L from another app, a quick J then a letter, Option + ` for the pages, the thumb button.
 **Status:** pushed, built by GitHub; installed when the master releases the Mac.
+
+## 21.12.2026: renamed DaVinci Resolve Assistant; MULTICAM on the G815's G-keys (v26)
+> "Rename DaVinci Resolve Actions to DaVinci Resolve Assistant. Add a new option and a new tab called MultiCam. When MultiCam is enabled My G keys on my G keyboard, G1, G2, are MultiCam function. G1 is cut to camera 1. G2 is cut to camera 2. Then G3 is MultiCam mode. When I press this, I'm entering MultiCam mode. Then G4 and 5 are to switch angle, not cut. It means if my playhead is parked anywhere on the clip, I can switch angles. But not directly switching, it's a function of the next angle, next or previous angle. Same for G1 and G2, make them next and previous angle. If I have more than one angle, I can really go more."
+
+Reading: G1 = cut to the next angle, G2 = cut to the previous angle (Timeline > Razor at the playhead, then Edit > Multicam > Next / Previous Angle on the new piece); G3 = Timeline > Multicam Editing (on / off); G4 = switch to the next angle, G5 = switch to the previous angle (Edit > Multicam > Next / Previous Angle, no cut). Pressed in Resolve's own menu through Accessibility, so no keyboard shortcut is needed. G815 Lights owns the G-keys: while MULTICAM is on (and this app runs) it hands G1–G5 to this app instead of opening pages (G815 Lights v41). Bundle id, repository and settings file keep the old name, so permissions and settings stay.
+**Status:** v26 built by GitHub; to try with the G-keys.
