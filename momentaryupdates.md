@@ -230,3 +230,9 @@ Three taps ran on the main thread; now each has its own. **To try by hand:** J K
 
 Reading: G1 = cut to the next angle, G2 = cut to the previous angle (Timeline > Razor at the playhead, then Edit > Multicam > Next / Previous Angle on the new piece); G3 = Timeline > Multicam Editing (on / off); G4 = switch to the next angle, G5 = switch to the previous angle (Edit > Multicam > Next / Previous Angle, no cut). Pressed in Resolve's own menu through Accessibility, so no keyboard shortcut is needed. G815 Lights owns the G-keys: while MULTICAM is on (and this app runs) it hands G1–G5 to this app instead of opening pages (G815 Lights v41). Bundle id, repository and settings file keep the old name, so permissions and settings stay.
 **Status:** v26 built by GitHub; to try with the G-keys.
+
+## 21.12.2026: switching angle does not work (v27)
+> "Switching angle is not working. Please create a shortcut for switching angle and map it to these buttons. The shortcut for switching angle should be with the modifier key Command Option Control Shift. I don't think I have much of this. Then you can attach some number keys to that."
+
+Found: the G-keys arrived; Resolve had Edit > Multicam > Next / Previous Angle greyed out, so the menu press did nothing. Now shortcuts in his preset (scripts/resolve_keys_add.py, Resolve closed): ⌘⌥⌃⇧1 Razor, ⌘⌥⌃⇧3 Multicam Editing, ⌘⌥⌃⇧4 Next Angle, ⌘⌥⌃⇧5 Previous Angle; the G-keys send them.
+**Status:** v27 building; shortcuts to be written with Resolve closed, then tested.

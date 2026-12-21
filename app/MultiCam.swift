@@ -7,6 +7,10 @@
 //   G4  switch to the next angle    Edit > Multicam > Next Angle (the clip under the playhead, no cut)
 //   G5  switch to the previous one  Edit > Multicam > Previous Angle
 // Resolve's own menu items, pressed through Accessibility: no keyboard shortcut needed, any number of angles.
+// v27 (21.12.2026, Marko: "Switching angle is not working. Please create a shortcut for switching angle and map it to these
+// buttons ... with the modifier key Command Option Control Shift ... attach some number keys to that"): Resolve greys the
+// Multicam menu items out while the timeline has the focus, so the keys are shortcuts now, added to his Resolve keyboard
+// preset by scripts/resolve_keys_add.py: ⌘⌥⌃⇧1 Razor, ⌘⌥⌃⇧3 Multicam Editing, ⌘⌥⌃⇧4 Next Angle, ⌘⌥⌃⇧5 Previous Angle.
 // The G-keys belong to G815 Lights (HID++): while this module is on and this app runs, it posts the distributed
 // notification community.auroville.g815.multicam {key: 1...5} instead of opening a page, and this module acts on it.
 // G815 Lights reads "modules.multicam" in ~/.config/resolve-actions.json at each press.
@@ -25,6 +29,8 @@ let MENU_RAZOR = ["Timeline", "Razor"]
 let MENU_MODE = ["Timeline", "Multicam Editing"]
 let MENU_NEXT = ["Edit", "Multicam", "Next Angle"]
 let MENU_PREV = ["Edit", "Multicam", "Previous Angle"]
+// ⌘⌥⌃⇧ + the digit's key code (1 = 18, 3 = 20, 4 = 21, 5 = 23)
+let KEY_RAZOR: CGKeyCode = 18, KEY_MODE: CGKeyCode = 20, KEY_NEXT: CGKeyCode = 21, KEY_PREV: CGKeyCode = 23
 
 final class MultiCamModule: ObservableObject {
     @Published var said = ""
@@ -49,16 +55,16 @@ final class MultiCamModule: ObservableObject {
             guard let self = self else { return }
             var r: String
             switch k {
-            case 1: r = self.cut(MENU_NEXT)
-            case 2: r = self.cut(MENU_PREV)
+            case 1: r = MultiCamModule.keys([KEY_RAZOR, KEY_NEXT]); if r.isEmpty { r = "cut, next angle" }
+            case 2: r = MultiCamModule.keys([KEY_RAZOR, KEY_PREV]); if r.isEmpty { r = "cut, previous angle" }
             case 3:
-                r = MultiCamModule.pressMenu(MENU_MODE)
-                Thread.sleep(forTimeInterval: 0.15)
+                r = MultiCamModule.keys([KEY_MODE])
+                Thread.sleep(forTimeInterval: 0.25)
                 let m = MultiCamModule.ticked(MENU_MODE)
                 DispatchQueue.main.async { self.modeOn = m }
                 if r.isEmpty { r = "multicam mode " + (m == true ? "ON" : m == false ? "OFF" : "switched") }
-            case 4: r = MultiCamModule.pressMenu(MENU_NEXT); if r.isEmpty { r = "switched to the next angle" }
-            case 5: r = MultiCamModule.pressMenu(MENU_PREV); if r.isEmpty { r = "switched to the previous angle" }
+            case 4: r = MultiCamModule.keys([KEY_NEXT]); if r.isEmpty { r = "switched to the next angle" }
+            case 5: r = MultiCamModule.keys([KEY_PREV]); if r.isEmpty { r = "switched to the previous angle" }
             default: r = "no job for G\(k)"
             }
             let line = "G\(k): " + r
@@ -73,6 +79,32 @@ final class MultiCamModule: ObservableObject {
         Thread.sleep(forTimeInterval: 0.12)                 // the razor lands before the angle changes
         let b = MultiCamModule.pressMenu(angle)
         return b.isEmpty ? "cut, " + (angle == MENU_NEXT ? "next" : "previous") + " angle" : "cut made, but " + b
+    }
+
+    /// ⌘⌥⌃⇧ + each key, one after the other, to Resolve. Resolve takes keys only while active: from the window (Resolve
+    /// behind) the focus is lent without raising it and given back (JKL.swift). "" when sent.
+    static func keys(_ codes: [CGKeyCode]) -> String {
+        guard let resolve = resolveApp() else { return "DaVinci Resolve is not running" }
+        var from: NSRunningApplication?
+        if !resolveFront() {
+            DispatchQueue.main.sync { from = NSWorkspace.shared.frontmostApplication; focusWithoutRaise(resolve) }
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        let flags: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+        for c in codes {
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: down) else { return "could not make the key" }
+                e.flags = flags
+                e.postToPid(resolve.processIdentifier)
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+            Thread.sleep(forTimeInterval: 0.12)        // the razor lands before the angle changes
+        }
+        if let a = from, a.bundleIdentifier != BUNDLE {
+            Thread.sleep(forTimeInterval: 0.3)
+            DispatchQueue.main.async { focusWithoutRaise(a) }
+        }
+        return ""
     }
 
     func readMode() { work.async { let m = MultiCamModule.ticked(MENU_MODE); DispatchQueue.main.async { self.modeOn = m } } }
