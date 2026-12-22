@@ -10,6 +10,9 @@ clip, and then you match it using shot match this clip ... you need to write a s
 
 --reference / --targets: the strip's number, or the clip's start timecode as the strip shows it (add @V1 when two tracks
 share it); targets "all" = every clip but the reference. --one-by-one matches each target alone (default: all in one go).
+--lightest (Marko, 22.12.2026: "sample it every one second, and then grade this whole section by that lightest frame"): for a piece
+whose exposure moves inside it. Its own file is sampled once a second (a short piece at least 8 times), its thumbnail is dragged to the
+lightest frame (Shot Match reads the thumbnail's frame, not the playhead's) and it is matched, one target after the other; the darker moments stay darker. With --inside-multicam.
 --inside-multicam opens that multicam from the current timeline first. --quiet-for S: wait until the Mac is quiet (5).
 
 The scripting API (21.2) has no Shot Match and cannot see inside a multicam, so the script works the Color page: menus and
@@ -18,7 +21,7 @@ BEFORE every action: the page, the timeline name, Resolve in front, the strip in
 selection's red frame, the menu's own words, the rainbow badge). If Marko changes the page or the app it stops and
 never switches back. Answer: JSON on stdout. Exit 0 all matched, 1 failed or partly, 2 usage, 5 stopped: Marko took over.
 """
-import argparse, io, json, os, re, subprocess, sys, threading, time
+import argparse, concurrent.futures, html, io, json, os, re, subprocess, sys, tempfile, threading, time, zipfile
 import numpy as np
 from PIL import Image
 sys.path.insert(0, os.path.expanduser('~/Developer/MANTRA_MACRO/tools'))
@@ -81,6 +84,56 @@ def shot():
 
 def viewer_titles(ns):
     return [e.get('title') for e in ns if e.get('role') == 'AXMenuButton' and e.get('title')]
+
+
+def pieces(name):
+    """[track, clip, start, end, has a correction, file, source frame at its start] of the multicam (or timeline) `name`, from a project export"""
+    f = os.path.join(tempfile.gettempdir(), 'resolve-pieces-%d.drp' % os.getpid())
+    if not api('result = pm.ExportProject(project.GetName(), %r, False)' % f):
+        raise Stop('the project export failed')
+    z = zipfile.ZipFile(f)
+    out = []
+    for n in z.namelist():
+        if not n.startswith('SeqContainer/'):
+            continue
+        s, ident = z.read(n).decode('utf8', 'replace'), os.path.basename(n)[:-4]
+        tr = []
+        for i, t in enumerate(re.findall(r'<Sm2TiTrack[ >].*?</Sm2TiTrack>', s, re.S)):
+            for c in re.findall(r'<Sm2TiVideoClip[ >].*?</Sm2TiVideoClip>', t, re.S):
+                g = lambda k: re.search('<%s>(.*?)</%s>' % (k, k), c, re.S)
+                a = int(g('Start').group(1))
+                tr.append([i + 1, g('Name').group(1), a, a + int(g('Duration').group(1)), '<HasCorrection>true' in c,
+                           html.unescape((g('MediaFilePath') or [0, ''])[1]), int((g('In') or [0, 0])[1])])
+        out.append((ident, tr))
+    os.remove(f)
+    # the multicam is the container whose clips are real files, not pieces of the multicam itself
+    hit = [t for _, t in out if t and not any(name in p[1] for p in t)]
+    if len(hit) != 1:
+        raise Stop('%d containers look like "%s" in the project file' % (len(hit), name))
+    return hit[0]
+
+
+def tc(f, fps):
+    return '%02d:%02d:%02d:%02d' % (f // (3600 * fps), f // (60 * fps) % 60, f // fps % 60, f % fps)
+
+
+def lightest(p, fps):
+    """{at, level, first, last}: the lightest frame of a piece (median of the ungraded picture, 0..1), sampled from its own file"""
+    n = p[3] - p[2]
+    step = max(1, min(fps, n // 8))
+    ks = sorted(set(range(0, n, step)) | {n - 1})
+    if len(ks) > 120:
+        raise Stop('%s is %d s long: --lightest is for pieces up to 2 minutes' % (tc(p[2], fps), n // fps))
+    def level(k):
+        o = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '%.3f' % max(0, (p[6] + k - .4) / fps), '-i', p[5], '-frames:v', '1', '-an', '-vf',
+                            'scale=320:-1,format=gray', '-f', 'rawvideo', '-'], capture_output=True).stdout
+        if not o:
+            raise Stop('no picture from %s at frame %d' % (p[5], p[6] + k))
+        return float(np.median(np.frombuffer(o, np.uint8))) / 255
+    with concurrent.futures.ThreadPoolExecutor(3) as ex:
+        v = list(ex.map(level, ks))
+    best = int(np.argmax(v))
+    return {'at': tc(p[2] + ks[best], fps), 'level': round(v[best], 3), 'first': round(v[0], 3), 'last': round(v[-1], 3), 'samples': len(ks)}
 
 
 def strip_frame(ns):
@@ -221,8 +274,38 @@ def reset(s, ns):
     return done
 
 
-def match(s, ref, ns, wait):
+def scrub(s, n, want, fps, tol=3):
+    """the thumbnail of clip n to a frame: Shot Match reads the THUMBNAIL's frame of a clip (its first one until somebody drags it),
+    not the playhead's (tried 22.12.2026). A drag moves it by the way of the hand; the strip shows its timecode, so it is steered."""
+    fr = lambda t: ((int(t[:2]) * 60 + int(t[3:5])) * 60 + int(t[6:8])) * fps + int(t[9:11])
+    x, y = s.xy(n)
+    rate, seen = 1.1, []
+    for _ in range(9):
+        now = until(lambda: s.names().clips[n - 1]['start'], 4, .4)
+        if not now:
+            raise Stop('the timecode over clip %02d cannot be read' % n)
+        d = fr(want) - fr(now)
+        seen.append(now)
+        if abs(d) <= tol:
+            s.starts[n] = now
+            return now
+        if len(seen) > 1 and seen[-2] != now and px:
+            rate = max(.2, abs(fr(now) - fr(seen[-2])) / abs(px))
+        px = max(-60, min(60, round(d / rate))) or (1 if d > 0 else -1)
+        if abs(px) < 8:                                         # a short drag is taken for a click: a long one there, a shorter one back
+            px = 8 if px > 0 else -8
+        check(s.tl)
+        do('MouseClickDrag "Left", %d, %d, %d, %d, 40' % (x - px // 2, y, x - px // 2 + px, y))
+        time.sleep(1)
+    raise Stop('the thumbnail of clip %02d stands at %s, wanted %s; not matched' % (n, seen, want))
+
+
+def match(s, ref, ns, wait, at=None, fps=25):
     select(s, ns)
+    if at:
+        at['used'] = scrub(s, ns[0], at['at'], fps)
+        if {c['n'] for c in s.look().clips if c['selected']} != set(ns) or not s.unmoved():
+            raise Stop('the selection changed on the way to %s; not matched' % at['at'])
     check(s.tl)
     x, y = s.xy(ref)
     big = lambda: [w['frame'] for w in ax.windows(APP).get('windows', []) if w['frame']['w'] < 600 and w['frame']['h'] > 200]
@@ -248,7 +331,12 @@ def match(s, ref, ns, wait):
 
 def open_multicam(name, then='color'):
     """the piece under the playhead of the current timeline is clicked, then Clip > Open in Timeline; ends on page `then`"""
-    if page() == then and name in viewer_titles(nodes()):
+    if name in viewer_titles(nodes()):                          # already open: only the page
+        if page() != then:
+            api("result = resolve.OpenPage(%r)" % then)
+            if not until(lambda: page() == then and name in viewer_titles(nodes()), 6):
+                raise Stop('the %s page did not come up with "%s"' % (then, name))
+            time.sleep(1.5)
         return
     info = api('''
 t = project.GetCurrentTimeline(); f = [int(x) for x in t.GetCurrentTimecode().replace(";", ":").split(":")]
@@ -291,8 +379,18 @@ result = {"timeline": t.GetName(), "under": any(i.GetStart() < now < i.GetEnd()-
     time.sleep(1.5)
 
 
-def pick(s, spec):
+def pick(s, spec, ps=None, fps=25):
     spec = spec.strip()
+    if ps:                                                      # inside a multicam: the project's own list; a dragged thumbnail shows another timecode
+        order = sorted(ps.values(), key=lambda q: (q[2], q[0]))
+        for c in s.clips:
+            q = order[c['n'] - 1] if c['n'] <= len(order) else None
+            if c.get('start') and not (q and tc(q[2], fps) <= c['start'] < tc(q[3], fps)):
+                raise Stop('clip %02d shows %s, the project has another piece there; nothing done' % (c['n'], c['start']))
+        n = int(spec) if spec.isdigit() else next((i + 1 for i, q in enumerate(order) if tc(q[2], fps) == spec), 0)
+        if not 1 <= n <= len(s.clips) or not s.clips[n - 1].get('start'):
+            raise Stop('clip "%s": not in the visible strip' % spec)
+        return n
     if spec.isdigit():
         if 1 <= int(spec) <= len(s.clips):
             return int(spec)
@@ -305,16 +403,31 @@ def pick(s, spec):
 def main():
     p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
     p.add_argument('--reference'); p.add_argument('--targets', default='all'); p.add_argument('--inside-multicam')
-    p.add_argument('--reset-first', action='store_true'); p.add_argument('--one-by-one', action='store_true')
+    p.add_argument('--reset-first', action='store_true'); p.add_argument('--one-by-one', action='store_true'); p.add_argument('--lightest', action='store_true')
     p.add_argument('--list', action='store_true'); p.add_argument('--quiet-for', type=float, default=5)
-    p.add_argument('--match-wait', type=float, default=15)
+    p.add_argument('--dry', action='store_true', help='with --lightest: only find the frames'); p.add_argument('--match-wait', type=float, default=15)
     a = p.parse_args()
     if not a.list and not a.reference:
         p.error('--reference or --list')
+    if a.lightest and not (a.inside_multicam and a.targets != 'all' and all(':' in t for t in a.targets.split(','))):
+        p.error('--lightest needs --inside-multicam and targets by timecode')
     out = {'ok': False, 'reference': None, 'targets': [], 'reset': [], 'matched': [], 'not_matched': []}
     code = 1
     held = False
     try:
+        at, ps = {}, {}
+        if a.inside_multicam and not a.list:                                          # read before the Mac is taken: nothing on screen is needed
+            fps = round(float(api('result = project.GetSetting("timelineFrameRate")')))
+            ps = {tc(q[2], fps): q for q in pieces(a.inside_multicam)}
+            for t in a.targets.split(',') if a.lightest else []:
+                if t not in ps:
+                    raise Stop('no piece starts at %s' % t)
+                at[t] = lightest(ps[t], fps); say('lightest', t, at[t])
+            if at:
+                out['lightest'] = at
+        if a.dry:
+            out['ok'] = True
+            return 0
         if not a.list:
             if not until(lambda: guard.idle_seconds() >= a.quiet_for, 50, 1):
                 raise Moved('the Mac is in use; nothing done')
@@ -350,8 +463,10 @@ def main():
         if a.list:
             out['ok'] = True
             return 0
-        ref = pick(s, a.reference)
-        ts = [c['n'] for c in s.clips if c['n'] != ref] if a.targets == 'all' else [pick(s, t) for t in a.targets.split(',')]
+        fps = fps if ps else 25
+        ref = pick(s, a.reference, ps, fps)
+        ts = [c['n'] for c in s.clips if c['n'] != ref] if a.targets == 'all' else [pick(s, t, ps, fps) for t in a.targets.split(',')]
+        at = dict(zip(ts, (at[t] for t in a.targets.split(',')))) if at else at
         if ref in ts:
             raise Stop('the reference is among the targets')
         out['reference'], out['targets'] = ref, ts
@@ -360,8 +475,8 @@ def main():
         before = [n for n in ts if s.clips[n - 1]['graded']]
         if before:
             out['note'] = 'had a grade before, so the badge does not prove the match: %s' % before
-        for g in ([[t] for t in ts] if a.one_by_one else [ts]):
-            got = match(s, ref, g, a.match_wait)
+        for g in ([[t] for t in ts] if a.one_by_one or at else [ts]):
+            got = match(s, ref, g, a.match_wait, at.get(g[0]), fps)
             out['matched'] += got
             say('matched', got, 'of', g)
         out['not_matched'] = [t for t in ts if t not in out['matched']]

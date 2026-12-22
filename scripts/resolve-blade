@@ -28,29 +28,7 @@ def tc(f, fps):
 
 
 def pieces(name):
-    """[track, clip, start, end, has a correction] of the multicam (or timeline) `name`, from a project export"""
-    f = os.path.join(tempfile.gettempdir(), 'resolve-blade-%d.drp' % os.getpid())
-    if not sm.api('result = pm.ExportProject(project.GetName(), %r, False)' % f):
-        raise Stop('the project export failed')
-    z = zipfile.ZipFile(f)
-    out = []
-    for n in z.namelist():
-        if not n.startswith('SeqContainer/'):
-            continue
-        s, ident = z.read(n).decode('utf8', 'replace'), os.path.basename(n)[:-4]
-        tr = []
-        for i, t in enumerate(re.findall(r'<Sm2TiTrack[ >].*?</Sm2TiTrack>', s, re.S)):
-            for c in re.findall(r'<Sm2TiVideoClip[ >].*?</Sm2TiVideoClip>', t, re.S):
-                g = lambda k: re.search('<%s>(.*?)</%s>' % (k, k), c, re.S)
-                a = int(g('Start').group(1))
-                tr.append([i + 1, g('Name').group(1), a, a + int(g('Duration').group(1)), '<HasCorrection>true' in c])
-        out.append((ident, tr))
-    os.remove(f)
-    # the multicam is the container whose clips are real files, not pieces of the multicam itself
-    hit = [t for _, t in out if t and not any(name in p[1] for p in t)]
-    if len(hit) != 1:
-        raise Stop('%d containers look like "%s" in the project file' % (len(hit), name))
-    return hit[0]
+    return [q[:5] for q in sm.pieces(name)]
 
 
 def field():
