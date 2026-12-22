@@ -471,6 +471,12 @@ def main():
         tl = a.inside_multicam or api('result = project.GetCurrentTimeline().GetName()')
         if tl not in viewer_titles(nodes()):
             tl = next((t for t in viewer_titles(nodes()) if len(t) > 4 and not t.endswith('%')), tl)
+        def drawn():                                            # just after the page switch the strip is not there yet
+            try:
+                return strip_frame(nodes())
+            except Stop:
+                return None
+        until(drawn, 15, 1)
         s = Strip(tl)
         if (s.small or len(s.clips) == int(s.f['w'] // PITCH)) and not a.list:            # more clips than fit: show the strip from clip 01
             r = ax.call('menu', app=APP, path='Playback > Go To > Timeline Start')
