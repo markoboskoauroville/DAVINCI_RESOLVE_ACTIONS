@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""
+resolve-blade: cut one track at exact timecodes, also INSIDE a multicam, which the scripting API (21.2) cannot see.
+
+    resolve-blade --inside-multicam "My multicam" --track 2 --at 20:17:11:24,20:17:15:20      cut there
+    resolve-blade --inside-multicam "My multicam" --pieces                                    only list the pieces, nothing touched
+
+--track: the video track, counted from the bottom. --dry: go to the first timecode and show what would be clicked, no cut.
+Each cut: the timecode is typed into the viewer's field and read back, the clip on that track is clicked, Timeline > Razor.
+After EVERY cut the project is exported to a temporary file and its pieces compared: exactly one piece must have become two,
+at exactly that frame, on that clip; anything else is undone (Edit > Undo) and the script stops. A cut already there is skipped.
+The mix playhead must stand on a piece of the multicam. Marko changes page or app = stop, never switched back.
+Answer: JSON. Exit 0 all cut, 1 failed, 2 usage, 5 stopped: Marko took over. Lease first: dispatch with davinci-resolve ...
+"""
+import argparse, importlib.machinery, importlib.util, json, os, re, subprocess, sys, tempfile, threading, time, zipfile
+import numpy as np
+_l = importlib.machinery.SourceFileLoader('shotmatch', os.path.join(os.path.dirname(os.path.realpath(__file__)), 'resolve-shotmatch'))
+sm = importlib.util.module_from_spec(importlib.util.spec_from_loader('shotmatch', _l)); _l.exec_module(sm)
+Stop, Moved, guard, ax, until, say = sm.Stop, sm.Moved, sm.guard, sm.ax, sm.until, sm.say
+
+
+def fr(t, fps):
+    h, m, s, f = (int(x) for x in re.split('[:;]', t)); return ((h * 60 + m) * 60 + s) * fps + f
+
+
+def tc(f, fps):
+    return '%02d:%02d:%02d:%02d' % (f // (3600 * fps), f // (60 * fps) % 60, f // fps % 60, f % fps)
+
+
+def pieces(name):
+    """[track, clip, start, end, has a correction] of the multicam (or timeline) `name`, from a project export"""
+    f = os.path.join(tempfile.gettempdir(), 'resolve-blade-%d.drp' % os.getpid())
+    if not sm.api('result = pm.ExportProject(project.GetName(), %r, False)' % f):
+        raise Stop('the project export failed')
+    z = zipfile.ZipFile(f)
+    out = []
+    for n in z.namelist():
+        if not n.startswith('SeqContainer/'):
+            continue
+        s, ident = z.read(n).decode('utf8', 'replace'), os.path.basename(n)[:-4]
+        tr = []
+        for i, t in enumerate(re.findall(r'<Sm2TiTrack[ >].*?</Sm2TiTrack>', s, re.S)):
+            for c in re.findall(r'<Sm2TiVideoClip[ >].*?</Sm2TiVideoClip>', t, re.S):
+                g = lambda k: re.search('<%s>(.*?)</%s>' % (k, k), c, re.S)
+                a = int(g('Start').group(1))
+                tr.append([i + 1, g('Name').group(1), a, a + int(g('Duration').group(1)), '<HasCorrection>true' in c])
+        out.append((ident, tr))
+    os.remove(f)
+    # the multicam is the container whose clips are real files, not pieces of the multicam itself
+    hit = [t for _, t in out if t and not any(name in p[1] for p in t)]
+    if len(hit) != 1:
+        raise Stop('%d containers look like "%s" in the project file' % (len(hit), name))
+    return hit[0]
+
+
+def field():
+    """the timecode in the timeline viewer's header: its middle, and what it says (read from the picture)"""
+    w = sm.window()
+    r = subprocess.run(['macro', 'ocr', 'rect:%d,%d,%d,36' % (w['x'] + w['w'] * .8, w['y'] + 32, w['w'] * .2), '--json'], capture_output=True, text=True)
+    for t in json.loads(r.stdout or '[]'):
+        m = re.search(r'\d\d[:;.]\d\d[:;.]\d\d[:;.]\d\d', t['text'])
+        if m:
+            return t['cx'], t['cy'], re.sub('[;.]', ':', m.group(0))
+    return None
+
+
+def check(name):
+    p = sm.page()
+    if p != 'edit':
+        raise Moved('the page is "%s", not edit; stopped' % p)
+    if name not in sm.viewer_titles(sm.nodes()):
+        raise Moved('"%s" is not the open timeline any more; stopped' % name)
+    if sm.front() != sm.APP:
+        raise Moved('%s is in front, not Resolve; stopped' % sm.front())
+
+
+def goto(name, t):
+    check(name)
+    f = field()
+    if not f:
+        raise Stop('no timecode field found in the viewer header')
+    if f[2] == t:
+        return
+    sm.do('Click %d, %d, 2' % f[:2])
+    time.sleep(.3)
+    sm.do('SendText "%s"\nSend "{Enter}"' % t)
+    if not until(lambda: (field() or [0, 0, ''])[2] == t, 5, .4):
+        raise Stop('the playhead is at %s, wanted %s' % ((field() or [0, 0, '?'])[2], t))
+
+
+def spot(track):
+    """a point on the name bar of the clip on `track`, just right of the playhead"""
+    w, a = sm.window(), np.asarray(sm.shot(), int)
+    half = a.shape[0] * 57 // 100
+    red = ((a[half:, :, 0] > 200) & (a[half:, :, 1] < 110) & (a[half:, :, 2] < 100)).sum(0)
+    col = int(red.argmax())
+    if red[col] < 100:
+        raise Stop('the playhead is not in the visible part of the timeline')
+    x = min(col + 14, a.shape[1] - 1)
+    # the row is the one of the track's own label (V1, V2 ...) in the header on the left: bars of thin tracks touch each other
+    r = subprocess.run(['macro', 'ocr', 'rect:%d,%d,110,%d' % (w['x'], w['y'] + half, a.shape[0] - half - 60), '--json'], capture_output=True, text=True)
+    row = [t for t in json.loads(r.stdout or '[]') if re.search(r'\bV%d\b' % track, t['text'])]
+    if not row:
+        raise Stop('no "V%d" label beside the timeline' % track)
+    y = round(row[0]['cy'] - w['y'])
+    if (abs(a[y - 8:y + 9, x] - np.array([68, 118, 164])).max(1) < 22).sum() < 3:
+        raise Stop('no clip on V%d just right of the playhead' % track)
+    return round(w['x'] + x), round(row[0]['cy'])
+
+
+def main():
+    p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
+    p.add_argument('--inside-multicam', required=True); p.add_argument('--track', type=int); p.add_argument('--at')
+    p.add_argument('--pieces', action='store_true'); p.add_argument('--dry', action='store_true')
+    p.add_argument('--fps', type=int, default=25); p.add_argument('--quiet-for', type=float, default=5)
+    a = p.parse_args()
+    if not a.pieces and not (a.at and a.track):
+        p.error('--track and --at, or --pieces')
+    name, out, code, held, beat = a.inside_multicam, {'ok': False, 'cut': [], 'already': []}, 1, False, threading.Event()
+    show = lambda ps: [{'track': q[0], 'clip': q[1], 'start': tc(q[2], a.fps), 'end': tc(q[3], a.fps), 'graded': q[4]} for q in ps]
+    try:
+        now = pieces(name)
+        if a.pieces:
+            out.update(ok=True, pieces=show(now)); code = 0
+            return 0
+        todo = []
+        for t in sorted(a.at.split(','), key=lambda t: fr(t, a.fps)):       # left to right: the click lands on the uncut rest
+            f = fr(t, a.fps)
+            if any(q[0] == a.track and q[2] == f for q in now):
+                out['already'].append(t)
+            elif any(q[0] == a.track and q[2] < f < q[3] for q in now):
+                todo.append((t, f))
+            else:
+                raise Stop('no clip on track %d at %s' % (a.track, t))
+        if todo:
+            if not until(lambda: guard.idle_seconds() >= a.quiet_for, 50, 1):
+                raise Moved('the Mac is in use; nothing done')
+            guard.begin('Resolve: blade', seconds=60, restore=True); held = True
+            def heartbeat():
+                while not beat.wait(1.5):
+                    try: guard.ping()
+                    except Exception: return                                # noqa: BLE001  the next action sees it
+            threading.Thread(target=heartbeat, daemon=True).start()
+            subprocess.run(['open', '-b', 'com.blackmagic-design.DaVinciResolve'])
+            if not until(lambda: sm.front() == sm.APP, 4, .2):
+                raise Stop('Resolve did not come to the front')
+            sm.open_multicam(name, 'edit')
+        for t, f in todo:
+            goto(name, t)
+            x, y = spot(a.track)
+            if a.dry:
+                out['dry'] = {'at': t, 'click': [x, y]}; break
+            check(name)
+            sm.do('Click %d, %d' % (x, y)); time.sleep(.4)
+            check(name)
+            r = ax.call('menu', app=sm.APP, path='Timeline > Razor')
+            if not r.get('ok'):
+                raise Stop('Timeline > Razor: %s' % r.get('error'))
+            old = next(q for q in now if q[0] == a.track and q[2] < f < q[3])
+            want = sorted([q for q in now if q is not old] + [[old[0], old[1], old[2], f, old[4]], [old[0], old[1], f, old[3], old[4]]])
+            until(lambda: sorted(pieces(name)) != sorted(now), 8)            # the razor needs up to a few seconds to show
+            new = pieces(name)
+            if sorted(new) != want:
+                if sorted(new) != sorted(now):
+                    u = ax.call('menu', app=sm.APP, path='Edit > Undo')
+                    out['undone'] = bool(u.get('ok')) and until(lambda: sorted(pieces(name)) == sorted(now), 8)
+                raise Stop('the cut at %s did not come out as wanted: %s' % (t, [q for q in show(new) if q not in show(now)]))
+            now = new
+            out['cut'].append(t); say('cut', t)
+        out['pieces'] = show(now)
+        out['ok'], code = True, 0
+    except Stop as e:
+        out['error'], code = str(e), e.code
+    except guard.Overridden as e:
+        out['error'], code = 'Marko took over: %s' % e, 5
+    finally:
+        beat.set()
+        if held:
+            guard.end()
+        out['seconds'] = round(time.time() - sm.T0, 1)
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

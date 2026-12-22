@@ -126,12 +126,15 @@ class Strip:
 
     def names(self):
         """number, start timecode and track from the strip's own words"""
-        area = 'rect:%d,%d,%d,34' % (self.f['x'], self.f['y'], self.f['w']) if front() == APP else 'window:' + APP
-        r = subprocess.run(['macro', 'ocr', area, '--json'], capture_output=True, text=True)
-        try:
-            words = json.loads(r.stdout)
-        except ValueError:
-            words = []
+        # a line as wide as the screen is read only in part: 4 clips at a time
+        areas = ['rect:%d,%d,%d,34' % (self.f['x'] + k * PITCH, self.f['y'], PITCH * 4) for k in range(0, len(self.clips), 4)] \
+            if front() == APP else ['window:' + APP]
+        words = []
+        for r in [subprocess.Popen(['macro', 'ocr', x, '--json'], stdout=subprocess.PIPE, text=True) for x in areas]:
+            try:
+                words += json.loads(r.communicate()[0])
+            except ValueError:
+                pass
         # window OCR gives screen or window coordinates: take whichever puts timecodes on the strip's header line
         for off in (0, self.w['y']):
             got = {}
@@ -143,7 +146,14 @@ class Strip:
                 break
         for c in self.clips:
             c['start'] = got.get(c['n'] - 1)
+        self.starts = getattr(self, 'starts', None) or {k + 1: v for k, v in got.items()}
         return self
+
+    def unmoved(self):
+        """the strip has not scrolled: the timecodes stand where they stood when the clips were picked"""
+        now = {c['n']: c['start'] for c in self.names().clips if c['start']}
+        both = [n for n in now if n in self.starts]
+        return len(both) >= min(3, len(self.starts)) and all(now[n] == self.starts[n] for n in both)
 
     def xy(self, n):
         return round(self.f['x'] + (n - 1) * PITCH + 78), round(self.f['y'] + 76)
@@ -190,6 +200,8 @@ def select(s, ns):
     ok = until(lambda: {c['n'] for c in s.look().clips if c['selected']} == want, 4)
     if not ok:
         raise Stop('selection is %s, wanted %s; nothing more was done' % (sorted(c['n'] for c in s.clips if c['selected']), sorted(want)))
+    if not s.unmoved():
+        raise Stop('the strip scrolled: the clips are not where they were; nothing more was done')
 
 
 def reset(s, ns):
@@ -234,9 +246,9 @@ def match(s, ref, ns, wait):
     return [n for n in ns if s.clips[n - 1]['graded']]
 
 
-def open_multicam(name):
-    """the piece under the playhead of the current timeline is clicked, then Clip > Open in Timeline"""
-    if page() == 'color' and name in viewer_titles(nodes()):
+def open_multicam(name, then='color'):
+    """the piece under the playhead of the current timeline is clicked, then Clip > Open in Timeline; ends on page `then`"""
+    if page() == then and name in viewer_titles(nodes()):
         return
     info = api('''
 t = project.GetCurrentTimeline(); f = [int(x) for x in t.GetCurrentTimecode().replace(";", ":").split(":")]
@@ -272,9 +284,10 @@ result = {"timeline": t.GetName(), "under": any(i.GetStart() < now < i.GetEnd()-
         raise Stop('Clip > Open in Timeline: %s' % r.get('error'))
     if not until(lambda: name in viewer_titles(nodes()), 6):
         raise Stop('"%s" did not open' % name)
-    api("result = resolve.OpenPage('color')")
-    if not until(lambda: name in viewer_titles(nodes()) and page() == 'color', 6):
-        raise Stop('the Color page did not come up with "%s"' % name)
+    if then != 'edit':
+        api("result = resolve.OpenPage(%r)" % then)
+    if not until(lambda: name in viewer_titles(nodes()) and page() == then, 6):
+        raise Stop('the %s page did not come up with "%s"' % (then, name))
     time.sleep(1.5)
 
 
@@ -324,7 +337,15 @@ def main():
         tl = a.inside_multicam or api('result = project.GetCurrentTimeline().GetName()')
         if tl not in viewer_titles(nodes()):
             tl = next((t for t in viewer_titles(nodes()) if len(t) > 4 and not t.endswith('%')), tl)
-        s = Strip(tl).names()
+        s = Strip(tl)
+        if len(s.clips) == int(s.f['w'] // PITCH) and not a.list:            # more clips than fit: show the strip from clip 01
+            r = ax.call('menu', app=APP, path='Playback > Go To > Timeline Start')
+            if not r.get('ok'):
+                raise Stop('Playback > Go To > Timeline Start: %s' % r.get('error'))
+            until(lambda: s.look().clips[0]['selected'], 5)
+            if not s.clips[0]['selected']:
+                raise Stop('the strip did not go back to clip 01')
+        s.names()
         out['timeline'], out['clips'] = tl, s.clips
         if a.list:
             out['ok'] = True
