@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""
+resolve-shotmatch: Resolve's own "Shot Match to this Clip" as one command, for any project. Marko, 22.12.2026: "I create one
+clip, and then you match it using shot match this clip ... you need to write a script which does that."
+
+    resolve-shotmatch --list                                     the clips of the Color page strip, nothing touched
+    resolve-shotmatch --reference 1 --targets all                every other clip matched to clip 01
+    resolve-shotmatch --reference 18:44:25:06 --targets 7,10,11 --reset-first
+    resolve-shotmatch --inside-multicam "My multicam" --reference 1 --targets all --reset-first
+
+--reference / --targets: the strip's number, or the clip's start timecode as the strip shows it (add @V1 when two tracks
+share it); targets "all" = every clip but the reference. --one-by-one matches each target alone (default: all in one go).
+--inside-multicam opens that multicam from the current timeline first. --quiet-for S: wait until the Mac is quiet (5).
+
+The scripting API (21.2) has no Shot Match and cannot see inside a multicam, so the script works the Color page: menus and
+frames by accessibility; the thumbnails are not in the AX tree, so they are clicked inside the strip's own AX frame.
+BEFORE every action: the page, the timeline name, Resolve in front, the strip in place. AFTER it: the effect is seen (the
+selection's red frame, the menu's own words, the rainbow badge). If Marko changes the page or the app it stops and
+never switches back. Answer: JSON on stdout. Exit 0 all matched, 1 failed or partly, 2 usage, 5 stopped: Marko took over.
+"""
+import argparse, io, json, os, re, subprocess, sys, threading, time
+import numpy as np
+from PIL import Image
+sys.path.insert(0, os.path.expanduser('~/Developer/MANTRA_MACRO/tools'))
+import guard, macro_ax as ax
+
+APP, PITCH = 'DaVinci Resolve', 152
+T0 = time.time()
+
+
+class Stop(Exception):
+    code = 1
+
+
+class Moved(Stop):
+    code = 5
+
+
+def say(*a):
+    print('%5.1fs' % (time.time() - T0), *a, file=sys.stderr)
+
+
+def api(code):
+    p = subprocess.run(['resolve-run', '--who', 'shotmatch', '--wait', '10', '-c', code], capture_output=True, text=True)
+    try:
+        r = json.loads(p.stdout)
+    except ValueError:
+        raise Stop('resolve-run: ' + (p.stderr or p.stdout).strip()[:200])
+    if not r.get('ok'):
+        raise Stop('Resolve API: %s' % str(r)[:300])
+    return r.get('result')
+
+
+def page():
+    return api('result = resolve.GetCurrentPage()')
+
+
+def nodes(depth=4):
+    r = ax.call('tree', app=APP, flat=True, depth=depth, max=3000)
+    if not r.get('ok'):
+        raise Stop('accessibility: %s' % r.get('error'))
+    return r['nodes']
+
+
+def window():
+    w = max((x for x in ax.windows(APP).get('windows', [])), key=lambda x: x['frame']['w'] * x['frame']['h'], default=None)
+    if not w:
+        raise Stop('Resolve has no window')
+    return w['frame']
+
+
+def shot():
+    f = '/tmp/resolve-shotmatch-%d.png' % os.getpid()
+    title = api('result = project.GetName()')
+    subprocess.run(['wincap', APP, f, '--title', title], check=True, capture_output=True)
+    im = Image.open(io.BytesIO(open(f, 'rb').read())).convert('RGB')
+    os.remove(f)
+    w = window()
+    return im if im.width == round(w['w']) else im.resize((round(w['w']), round(w['h'])))
+
+
+def viewer_titles(ns):
+    return [e.get('title') for e in ns if e.get('role') == 'AXMenuButton' and e.get('title')]
+
+
+def strip_frame(ns):
+    w = window()
+    c = [e['frame'] for e in ns if e.get('role') == 'AXSplitGroup' and e.get('frame') and abs(e['frame']['w'] - w['w']) < 4
+         and 120 <= e['frame']['h'] <= 190]
+    if not c:
+        raise Stop('the clip strip of the Color page is not shown (its Clips button is off?)')
+    return c[0]
+
+
+def front():
+    r = subprocess.run(['lsappinfo', 'info', '-only', 'name', subprocess.run(['lsappinfo', 'front'], capture_output=True, text=True).stdout.strip()],
+                       capture_output=True, text=True).stdout
+    return r.split('=')[-1].strip().strip('"')
+
+
+class Strip:
+    """the clips as the strip shows them now, read from the window's own picture"""
+    def __init__(self, tl):
+        self.tl = tl
+        self.look()
+
+    def look(self):
+        ns = nodes()
+        self.f, self.w, self.im = strip_frame(ns), window(), shot()
+        a = np.asarray(self.im, int)
+        y0, x0 = round(self.f['y'] - self.w['y']), round(self.f['x'] - self.w['x'])
+        self.clips = []
+        for i in range(int(self.f['w'] // PITCH)):
+            x = x0 + i * PITCH
+            thumb = a[y0 + 38:y0 + 112, x + 10:x + 148]
+            if thumb.std(axis=(0, 1)).max() < 1.5 and 20 < thumb.mean() < 60:
+                break                                           # the empty strip after the last clip
+            box = a[y0 + 8:y0 + 28, x + 4:x + 36]
+            sat = box.max(2) - box.min(2)
+            edge = a[y0 + 34:y0 + 37, x + 20:x + 140].reshape(-1, 3)
+            red = ((edge[:, 0] > 180) & (edge[:, 1] < 120)).mean()
+            back = np.median(a[y0 + 2:y0 + 6, x + 40:x + 140].reshape(-1, 3), axis=0)
+            tint = back[0] - back[2]                            # the 2nd, 3rd ... selected clip: a red ground, no frame
+            self.clips.append({'n': i + 1, 'graded': bool((sat > 70).mean() > .06), 'selected': bool(red > .3 or tint > 30)})
+        return self
+
+    def names(self):
+        """number, start timecode and track from the strip's own words"""
+        area = 'rect:%d,%d,%d,34' % (self.f['x'], self.f['y'], self.f['w']) if front() == APP else 'window:' + APP
+        r = subprocess.run(['macro', 'ocr', area, '--json'], capture_output=True, text=True)
+        try:
+            words = json.loads(r.stdout)
+        except ValueError:
+            words = []
+        # window OCR gives screen or window coordinates: take whichever puts timecodes on the strip's header line
+        for off in (0, self.w['y']):
+            got = {}
+            for t in words:
+                m = re.search(r'[012]\d:[0-5]\d:[0-5]\d[:;]\d\d', t['text'])
+                if m and self.f['y'] <= t['cy'] + off <= self.f['y'] + 34:
+                    got[int((t['x'] + t['w'] / 2 - self.f['x']) // PITCH)] = m.group(0)
+            if got:
+                break
+        for c in self.clips:
+            c['start'] = got.get(c['n'] - 1)
+        return self
+
+    def xy(self, n):
+        return round(self.f['x'] + (n - 1) * PITCH + 78), round(self.f['y'] + 76)
+
+
+def check(tl, need_front=True):
+    """the world is as we left it, or we stop"""
+    p = page()
+    if p != 'color':
+        raise Moved('the page is "%s", not color: Marko (or another app) switched it; stopped' % p)
+    ns = nodes()
+    if tl not in viewer_titles(ns):
+        raise Moved('the open timeline is not "%s" any more (%s); stopped' % (tl, viewer_titles(ns)))
+    if need_front and front() != APP:
+        raise Moved('%s is in front, not Resolve; stopped' % front())
+    return strip_frame(ns)
+
+
+def do(line):
+    r = subprocess.run(['macro', 'do', line], capture_output=True, text=True)
+    if r.returncode:
+        raise Moved('input refused: ' + (r.stdout + r.stderr).strip()[:200])
+    guard.ping()
+
+
+def until(fn, seconds, every=.5):
+    end = time.time() + seconds
+    while True:
+        v = fn()
+        if v or time.time() > end:
+            return v
+        time.sleep(every)
+
+
+def select(s, ns):
+    for i, n in enumerate(ns):
+        f = check(s.tl)
+        if f != s.f:
+            raise Moved('the strip moved; stopped')
+        x, y = s.xy(n)
+        do('Click %d, %d' % (x, y) if i == 0 else 'Send "{LWin down}"\nClick %d, %d\nSend "{LWin up}"' % (x, y))
+        time.sleep(.3 if i else 1)
+    want = set(ns)
+    ok = until(lambda: {c['n'] for c in s.look().clips if c['selected']} == want, 4)
+    if not ok:
+        raise Stop('selection is %s, wanted %s; nothing more was done' % (sorted(c['n'] for c in s.clips if c['selected']), sorted(want)))
+
+
+def reset(s, ns):
+    done = []
+    for n in ns:
+        if not s.clips[n - 1]['graded']:
+            continue
+        select(s, [n])
+        check(s.tl)
+        r = ax.call('menu', app=APP, path='Color > Reset > All Grades and Nodes')
+        if not r.get('ok'):
+            raise Stop('reset of %02d: %s' % (n, r.get('error')))
+        if not until(lambda: not s.look().clips[n - 1]['graded'], 4):
+            raise Stop('clip %02d still shows a grade after the reset' % n)
+        done.append(n)
+        say('reset', n)
+    return done
+
+
+def match(s, ref, ns, wait):
+    select(s, ns)
+    check(s.tl)
+    x, y = s.xy(ref)
+    big = lambda: [w['frame'] for w in ax.windows(APP).get('windows', []) if w['frame']['w'] < 600 and w['frame']['h'] > 200]
+    do('Click %d, %d, "Right"' % (x, y))
+    m = until(big, 3, .2)
+    if not m:
+        raise Stop('no menu came up on the reference clip')
+    m = m[0]
+    r = subprocess.run(['macro', 'ocr', 'rect:%d,%d,%d,%d' % (m['x'], m['y'], m['w'], m['h']), '--json'], capture_output=True, text=True)
+    line = [t for t in json.loads(r.stdout or '[]') if 'shot match' in t['text'].lower()]
+    if not line:
+        do('Send "{Escape}"')
+        raise Stop('"Shot Match to this Clip" is not in the menu')
+    do('Click %d, %d' % (line[0]['cx'], line[0]['cy']))
+    time.sleep(1)
+    if big():
+        do('Send "{Escape}"')
+        raise Stop('the menu did not take "Shot Match to this Clip" (greyed?)')
+    until(lambda: all(s.look().clips[n - 1]['graded'] for n in ns), wait, 1)
+    check(s.tl, need_front=False)
+    return [n for n in ns if s.clips[n - 1]['graded']]
+
+
+def open_multicam(name):
+    """the piece under the playhead of the current timeline is clicked, then Clip > Open in Timeline"""
+    if page() == 'color' and name in viewer_titles(nodes()):
+        return
+    info = api('''
+t = project.GetCurrentTimeline(); f = [int(x) for x in t.GetCurrentTimecode().replace(";", ":").split(":")]
+fps = round(float(t.GetSetting("timelineFrameRate"))); now = ((f[0]*60+f[1])*60+f[2])*fps+f[3]
+its = [i for k in range(t.GetTrackCount("video")) for i in t.GetItemListInTrack("video", k+1) if i.GetName().startswith(%r)]
+result = {"timeline": t.GetName(), "under": any(i.GetStart() < now < i.GetEnd()-2 for i in its), "pieces": len(its)}''' % name)
+    if not info['under']:
+        raise Stop('the playhead of "%s" is not on a piece of "%s" (%d pieces): put it there' % (info['timeline'], name, info['pieces']))
+    if page() != 'edit':
+        api("result = resolve.OpenPage('edit')")
+        time.sleep(1.2)
+    def spot():
+        w, a = window(), np.asarray(shot(), int)
+        half = a.shape[0] * 57 // 100
+        red = (a[half:, :, 0] > 200) & (a[half:, :, 1] < 110) & (a[half:, :, 2] < 100)
+        col = int(red.sum(0).argmax())
+        if red.sum(0)[col] < 100:
+            raise Stop('the playhead is not in the visible part of the timeline')
+        blue = (abs(a[half:, min(col + 14, a.shape[1] - 1)] - np.array([68, 118, 164])).max(1) < 22)
+        ys = np.flatnonzero(blue)
+        if not len(ys):
+            raise Stop('no clip name bar beside the playhead')
+        return round(w['x'] + col + 14), round(w['y'] + half + np.median(ys))
+    x, y = spot()
+    if page() != 'edit' or front() != APP:
+        raise Moved('page or front app changed before the click; stopped')
+    do('Click %d, %d' % (x, y))
+    time.sleep(.5)
+    if page() != 'edit':
+        raise Moved('page changed; stopped')
+    r = ax.call('menu', app=APP, path='Clip > Open in Timeline')
+    if not r.get('ok'):
+        raise Stop('Clip > Open in Timeline: %s' % r.get('error'))
+    if not until(lambda: name in viewer_titles(nodes()), 6):
+        raise Stop('"%s" did not open' % name)
+    api("result = resolve.OpenPage('color')")
+    if not until(lambda: name in viewer_titles(nodes()) and page() == 'color', 6):
+        raise Stop('the Color page did not come up with "%s"' % name)
+    time.sleep(1.5)
+
+
+def pick(s, spec):
+    spec = spec.strip()
+    if spec.isdigit():
+        if 1 <= int(spec) <= len(s.clips):
+            return int(spec)
+    hit = [c['n'] for c in s.clips if c.get('start') and c['start'] == spec]
+    if len(hit) == 1:
+        return hit[0]
+    raise Stop('clip "%s": %s' % (spec, 'not in the strip' if not hit else 'several: %s' % hit))
+
+
+def main():
+    p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
+    p.add_argument('--reference'); p.add_argument('--targets', default='all'); p.add_argument('--inside-multicam')
+    p.add_argument('--reset-first', action='store_true'); p.add_argument('--one-by-one', action='store_true')
+    p.add_argument('--list', action='store_true'); p.add_argument('--quiet-for', type=float, default=5)
+    p.add_argument('--match-wait', type=float, default=15)
+    a = p.parse_args()
+    if not a.list and not a.reference:
+        p.error('--reference or --list')
+    out = {'ok': False, 'reference': None, 'targets': [], 'reset': [], 'matched': [], 'not_matched': []}
+    code = 1
+    held = False
+    try:
+        if not a.list:
+            if not until(lambda: guard.idle_seconds() >= a.quiet_for, 50, 1):
+                raise Moved('the Mac is in use; nothing done')
+            guard.begin('Resolve: Shot Match', seconds=60, restore=True); held = True
+            beat = threading.Event()                            # the guard gives the Mac back after 4 s without a sign of life
+            def heartbeat():
+                while not beat.wait(1.5):
+                    try:
+                        guard.ping()
+                    except Exception:                           # noqa: BLE001  the next action sees it (front app check)
+                        return
+            threading.Thread(target=heartbeat, daemon=True).start()
+            subprocess.run(['open', '-b', 'com.blackmagic-design.DaVinciResolve'])
+            if not until(lambda: front() == APP, 4, .2):
+                raise Stop('Resolve did not come to the front')
+            if a.inside_multicam:
+                open_multicam(a.inside_multicam)
+        if page() != 'color':
+            raise Stop('Resolve is not on the Color page')
+        tl = a.inside_multicam or api('result = project.GetCurrentTimeline().GetName()')
+        if tl not in viewer_titles(nodes()):
+            tl = next((t for t in viewer_titles(nodes()) if len(t) > 4 and not t.endswith('%')), tl)
+        s = Strip(tl).names()
+        out['timeline'], out['clips'] = tl, s.clips
+        if a.list:
+            out['ok'] = True
+            return 0
+        ref = pick(s, a.reference)
+        ts = [c['n'] for c in s.clips if c['n'] != ref] if a.targets == 'all' else [pick(s, t) for t in a.targets.split(',')]
+        if ref in ts:
+            raise Stop('the reference is among the targets')
+        out['reference'], out['targets'] = ref, ts
+        if a.reset_first:
+            out['reset'] = reset(s, ts)
+        before = [n for n in ts if s.clips[n - 1]['graded']]
+        if before:
+            out['note'] = 'had a grade before, so the badge does not prove the match: %s' % before
+        for g in ([[t] for t in ts] if a.one_by_one else [ts]):
+            got = match(s, ref, g, a.match_wait)
+            out['matched'] += got
+            say('matched', got, 'of', g)
+        out['not_matched'] = [t for t in ts if t not in out['matched']]
+        out['ok'] = not out['not_matched']
+        code = 0 if out['ok'] else 1
+    except Stop as e:
+        out['error'], code = str(e), e.code
+    except guard.Overridden as e:
+        out['error'], code = 'Marko took over: %s' % e, 5
+    finally:
+        if 's' in locals() and out.get('clips'):
+            starts = {c['n']: c.get('start') for c in out['clips']}
+            out['clips'] = [dict(c, start=starts.get(c['n'])) for c in s.clips]
+        if held:
+            beat.set()
+            guard.end()
+        out['seconds'] = round(time.time() - T0, 1)
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())
