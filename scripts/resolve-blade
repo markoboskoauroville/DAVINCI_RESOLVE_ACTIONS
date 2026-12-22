@@ -34,7 +34,7 @@ def pieces(name):
 def field():
     """the timecode in the timeline viewer's header: its middle, and what it says (read from the picture)"""
     w = sm.window()
-    r = subprocess.run(['macro', 'ocr', 'rect:%d,%d,%d,36' % (w['x'] + w['w'] * .8, w['y'] + 32, w['w'] * .2), '--json'], capture_output=True, text=True)
+    r = subprocess.run(['macro', 'ocr', 'rect:%d,%d,%d,60' % (w['x'] + w['w'] * .8, w['y'] + 32, w['w'] * .2), '--json'], capture_output=True, text=True)
     for t in json.loads(r.stdout or '[]'):
         m = re.search(r'\d\d[:;.]\d\d[:;.]\d\d[:;.]\d\d', t['text'])
         if m:
@@ -86,13 +86,62 @@ def spot(track):
     return round(w['x'] + x), round(row[0]['cy'])
 
 
+def join(name, a, now, t, f, x, y, out, show):
+    """the cut at t goes away: the two pieces must become one, of the same clip, from the left start to the right end"""
+    full = sorted(q[:7] for q in sm.pieces(name))
+    l, r = next(q for q in full if q[0] == a.track and q[3] == f), next(q for q in full if q[0] == a.track and q[2] == f)
+    if l[5] != r[5] or l[6] + l[3] - l[2] != r[6]:
+        raise Stop('the pieces at %s are not one running clip' % t)
+    if a.dry:
+        out['dry'] = {'at': t, 'click': [x, y]}
+        return now
+    check(name)
+    sm.do('Click %d, %d' % (x, y)); time.sleep(.4)
+    check(name)
+    sm.do('Send "{LWin down}"\nClick %d, %d\nSend "{LWin up}"' % (x - 28, y)); time.sleep(.6)
+    check(name)
+    m = ax.call('menu', app=sm.APP, path='Timeline > Join Clips')
+    if not m.get('ok'):
+        raise Stop('Timeline > Join Clips: %s' % m.get('error'))
+    time.sleep(1.5)
+    if any(w['modal'] for w in ax.windows(sm.APP).get('windows', [])):
+        words = [e.get('value') for e in ax.call('tree', app=sm.APP, window='Message', flat=True, depth=5, max=60).get('nodes', []) if e.get('value')]
+        ax.call('act', app=sm.APP, title='OK', role='AXButton', action='AXPress')
+        raise Stop('Resolve refused the join: %s' % ' '.join(words))
+    # one Join also heals another running cut with equal grades (C0001's, an hour away, 22.12.2026): only the cuts named in --also may go with it
+    def without(ps, k, g):
+        p, q = next((q for q in ps if q[0] == k and q[3] == g), None), next((q for q in ps if q[0] == k and q[2] == g), None)
+        return sorted([x for x in ps if x not in (p, q)] + [[p[0], p[1], p[2], q[3], p[4], p[5], p[6]]]) if p and q else ps
+    want, extra = without(full, a.track, f), []
+    for c in (a.also or '').split(',') if a.also else []:
+        k, g = int(c.split('@')[0]), fr(c.split('@')[1], a.fps)
+        extra.append((c, k, g))
+    look = lambda: sorted(q[:7] for q in sm.pieces(name))
+    until(lambda: look() != full, 8)
+    new = look()
+    for c, k, g in extra:
+        if new != want and not any(q[0] == k and q[2] == g for q in new):
+            want = without(want, k, g); out.setdefault('joined', []).append(c)
+    if new != want:
+        if new != full:
+            u = ax.call('menu', app=sm.APP, path='Edit > Undo')
+            out['undone'] = bool(u.get('ok')) and until(lambda: look() == full, 8)
+        raise Stop('the join at %s did not come out as wanted: missing %s, unexpected %s' % (t, [q for q in want if q not in new], [q for q in new if q not in want]))
+    out.setdefault('joined', []).append(t); say('joined', t)
+    return [q[:5] for q in new]
+
+
 def main():
     p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
     p.add_argument('--inside-multicam', required=True); p.add_argument('--track', type=int); p.add_argument('--at')
+    p.add_argument('--join', help='timecodes of cuts to take away again: both pieces selected, Timeline > Join Clips, checked')
+    p.add_argument('--also', help='with --join: other temporary cuts, TRACK@TIMECODE, that may be healed by the same join')
     p.add_argument('--pieces', action='store_true'); p.add_argument('--dry', action='store_true')
     p.add_argument('--fps', type=int, default=25); p.add_argument('--quiet-for', type=float, default=5)
     a = p.parse_args()
-    if not a.pieces and not (a.at and a.track):
+    if a.join and a.at:
+        p.error('--at or --join, not both')
+    if not a.pieces and not ((a.at or a.join) and a.track):
         p.error('--track and --at, or --pieces')
     name, out, code, held, beat = a.inside_multicam, {'ok': False, 'cut': [], 'already': []}, 1, False, threading.Event()
     show = lambda ps: [{'track': q[0], 'clip': q[1], 'start': tc(q[2], a.fps), 'end': tc(q[3], a.fps), 'graded': q[4]} for q in ps]
@@ -102,9 +151,13 @@ def main():
             out.update(ok=True, pieces=show(now)); code = 0
             return 0
         todo = []
-        for t in sorted(a.at.split(','), key=lambda t: fr(t, a.fps)):       # left to right: the click lands on the uncut rest
+        for t in sorted((a.at or a.join).split(','), key=lambda t: fr(t, a.fps)):       # left to right: the click lands on the uncut rest
             f = fr(t, a.fps)
-            if any(q[0] == a.track and q[2] == f for q in now):
+            if a.join:
+                if not (any(q[0] == a.track and q[2] == f for q in now) and any(q[0] == a.track and q[3] == f for q in now)):
+                    raise Stop('no cut on track %d at %s' % (a.track, t))
+                todo.append((t, f))
+            elif any(q[0] == a.track and q[2] == f for q in now):
                 out['already'].append(t)
             elif any(q[0] == a.track and q[2] < f < q[3] for q in now):
                 todo.append((t, f))
@@ -125,7 +178,16 @@ def main():
             sm.open_multicam(name, 'edit')
         for t, f in todo:
             goto(name, t)
+            # short pieces beside the cut: frames must be wide enough to click
+            if sm.page() == 'edit':
+                z = ax.call('menu', app=sm.APP, path='View > Zoom > Detail Zoom')
+                if not z.get('ok'):
+                    raise Stop('View > Zoom > Detail Zoom: %s' % z.get('error'))
+                time.sleep(2)
             x, y = spot(a.track)
+            if a.join:
+                now = join(name, a, now, t, f, x, y, out, show)
+                continue
             if a.dry:
                 out['dry'] = {'at': t, 'click': [x, y]}; break
             check(name)

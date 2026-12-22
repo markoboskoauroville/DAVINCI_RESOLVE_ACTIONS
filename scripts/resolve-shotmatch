@@ -45,7 +45,7 @@ def say(*a):
 
 
 def api(code):
-    p = subprocess.run(['resolve-run', '--who', 'shotmatch', '--wait', '10', '-c', code], capture_output=True, text=True)
+    p = subprocess.run(['resolve-run', '--who', 'shotmatch', '--wait', '40', '-c', code], capture_output=True, text=True)
     try:
         r = json.loads(p.stdout)
     except ValueError:
@@ -90,7 +90,8 @@ def viewer_titles(ns):
 def pieces(name):
     """[track, clip, start, end, has a correction, file, source frame at its start, the grade itself] of the multicam (or timeline) `name`, from a project export"""
     f = os.path.join(tempfile.gettempdir(), 'resolve-pieces-%d.drp' % os.getpid())
-    if not api('result = pm.ExportProject(project.GetName(), %r, False)' % f):
+    # Resolve refuses an export while it still works on the last action: ask again before giving up
+    if not until(lambda: api('result = pm.ExportProject(project.GetName(), %r, False)' % f), 20, 1.5):
         raise Stop('the project export failed')
     z = zipfile.ZipFile(f)
     out = []
@@ -137,10 +138,14 @@ def lightest(p, fps):
     return {'at': tc(p[2] + ks[best], fps), 'level': round(v[best], 3), 'first': round(v[0], 3), 'last': round(v[-1], 3), 'samples': len(ks)}
 
 
+def digest(im):
+    return np.asarray(im.convert('L'), int)
+
+
 def strip_frame(ns):
     w = window()
     c = [e['frame'] for e in ns if e.get('role') == 'AXSplitGroup' and e.get('frame') and abs(e['frame']['w'] - w['w']) < 4
-         and 120 <= e['frame']['h'] <= 190]
+         and 100 <= e['frame']['h'] <= 190]
     if not c:
         raise Stop('the clip strip of the Color page is not shown (its Clips button is off?)')
     return c[0]
@@ -164,8 +169,18 @@ class Strip:
         a = np.asarray(self.im, int)
         y0, x0 = round(self.f['y'] - self.w['y']), round(self.f['x'] - self.w['x'])
         self.clips = []
-        for i in range(int(self.f['w'] // PITCH)):
-            x = x0 + i * PITCH
+        self.small = self.f['h'] < 120                          # a small window (MacBook screen): smaller thumbnails, no timecodes, only 01 V1
+        self.pitch = 107.1 if self.small else PITCH
+        for i in range(int(self.f['w'] // self.pitch)):
+            x = x0 + round(i * self.pitch)
+            if self.small:
+                box, edge = a[y0 + 4:y0 + 20, x + 6:x + 27], a[y0 + 23:y0 + 25, x + 15:x + 98].reshape(-1, 3)
+                if a[y0 + 4:y0 + 20, x + 6:x + 104].max() < 110:
+                    break                                       # no number: the empty strip after the last clip
+                back = np.median(a[y0 + 1:y0 + 4, x + 30:x + 98].reshape(-1, 3), axis=0)
+                self.clips.append({'n': i + 1, 'graded': bool((box.max(2) - box.min(2) > 70).mean() > .06),
+                                   'selected': bool(((edge[:, 0] > 180) & (edge[:, 1] < 120)).mean() > .3 or back[0] - back[2] > 30)})
+                continue
             thumb = a[y0 + 38:y0 + 112, x + 10:x + 148]
             if thumb.std(axis=(0, 1)).max() < 1.5 and 20 < thumb.mean() < 60:
                 break                                           # the empty strip after the last clip
@@ -180,6 +195,14 @@ class Strip:
 
     def names(self):
         """number, start timecode and track from the strip's own words"""
+        if self.small:                                          # the number box itself, enlarged: '#07' stands for the timecode
+            y0, x0 = round(self.f['y'] - self.w['y']), round(self.f['x'] - self.w['x'])
+            now = {c['n']: digest(self.im.crop((x0 + round((c['n'] - 1) * self.pitch) + 9, y0 + 7, x0 + round((c['n'] - 1) * self.pitch) + 25, y0 + 18))) for c in self.clips}
+            self.first = getattr(self, 'first', None) or now
+            for c in self.clips:
+                c['start'] = '#%02d' % c['n'] if np.abs(now[c['n']] - self.first[c['n']]).mean() < 12 else None
+            self.starts = getattr(self, 'starts', None) or {c['n']: c['start'] for c in self.clips}
+            return self
         # a line as wide as the screen is read only in part: 4 clips at a time
         areas = ['rect:%d,%d,%d,34' % (self.f['x'] + k * PITCH, self.f['y'], PITCH * 4) for k in range(0, len(self.clips), 4)] \
             if front() == APP else ['window:' + APP]
@@ -210,7 +233,8 @@ class Strip:
         return len(both) >= min(3, len(self.starts)) and all(now[n] == self.starts[n] for n in both)
 
     def xy(self, n):
-        return round(self.f['x'] + (n - 1) * PITCH + 78), round(self.f['y'] + 76)
+        return (round(self.f['x'] + (n - 1) * self.pitch + 56), round(self.f['y'] + 52)) if self.small else \
+            (round(self.f['x'] + (n - 1) * PITCH + 78), round(self.f['y'] + 76))
 
 
 def check(tl, need_front=True):
@@ -251,7 +275,7 @@ def select(s, ns):
         do('Click %d, %d' % (x, y) if i == 0 else 'Send "{LWin down}"\nClick %d, %d\nSend "{LWin up}"' % (x, y))
         time.sleep(.3 if i else 1)
     want = set(ns)
-    ok = until(lambda: {c['n'] for c in s.look().clips if c['selected']} == want, 4)
+    ok = until(lambda: {c['n'] for c in s.look().clips if c['selected']} == want, 10)
     if not ok:
         raise Stop('selection is %s, wanted %s; nothing more was done' % (sorted(c['n'] for c in s.clips if c['selected']), sorted(want)))
     if not s.unmoved():
@@ -268,7 +292,7 @@ def reset(s, ns):
         r = ax.call('menu', app=APP, path='Color > Reset > All Grades and Nodes')
         if not r.get('ok'):
             raise Stop('reset of %02d: %s' % (n, r.get('error')))
-        if not until(lambda: not s.look().clips[n - 1]['graded'], 4):
+        if not until(lambda: not s.look().clips[n - 1]['graded'], 10):
             raise Stop('clip %02d still shows a grade after the reset' % n)
         done.append(n)
         say('reset', n)
@@ -310,6 +334,17 @@ def match(s, ref, ns, wait):
     until(lambda: all(s.look().clips[n - 1]['graded'] for n in ns), wait, 1)
     check(s.tl, need_front=False)
     return [n for n in ns if s.clips[n - 1]['graded']]
+
+
+def copy_grade(s, src, ns):
+    """the grade of clip src onto each of ns: Resolve's own middle click on the source's thumbnail"""
+    for n in ns:
+        select(s, [n])
+        check(s.tl)
+        do('Click %d, %d, "Middle"' % s.xy(src))
+        time.sleep(1.5)
+        check(s.tl)
+    return ns
 
 
 def open_multicam(name, then='color'):
@@ -368,7 +403,7 @@ def pick(s, spec, ps=None, fps=25):
         order = sorted(ps.values(), key=lambda q: (q[2], q[0]))
         for c in s.clips:
             q = order[c['n'] - 1] if c['n'] <= len(order) else None
-            if c.get('start') and not (q and tc(q[2], fps) <= c['start'] < tc(q[3], fps)):
+            if c.get('start') and c['start'][0] != '#' and not (q and tc(q[2], fps) <= c['start'] < tc(q[3], fps)):
                 raise Stop('clip %02d shows %s, the project has another piece there; nothing done' % (c['n'], c['start']))
         n = int(spec) if spec.isdigit() else next((i + 1 for i, q in enumerate(order) if tc(q[2], fps) == spec), 0)
         if not 1 <= n <= len(s.clips) or not s.clips[n - 1].get('start'):
@@ -386,6 +421,7 @@ def pick(s, spec, ps=None, fps=25):
 def main():
     p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
     p.add_argument('--reference'); p.add_argument('--targets', default='all'); p.add_argument('--inside-multicam')
+    p.add_argument('--copy-grade', action='store_true', help='no Shot Match: the grade of --reference as it is, onto the targets')
     p.add_argument('--reset-first', action='store_true'); p.add_argument('--one-by-one', action='store_true'); p.add_argument('--lightest', action='store_true')
     p.add_argument('--list', action='store_true'); p.add_argument('--quiet-for', type=float, default=5)
     p.add_argument('--dry', action='store_true', help='with --lightest: only find the frames'); p.add_argument('--match-wait', type=float, default=15)
@@ -436,11 +472,11 @@ def main():
         if tl not in viewer_titles(nodes()):
             tl = next((t for t in viewer_titles(nodes()) if len(t) > 4 and not t.endswith('%')), tl)
         s = Strip(tl)
-        if len(s.clips) == int(s.f['w'] // PITCH) and not a.list:            # more clips than fit: show the strip from clip 01
+        if (s.small or len(s.clips) == int(s.f['w'] // PITCH)) and not a.list:            # more clips than fit: show the strip from clip 01
             r = ax.call('menu', app=APP, path='Playback > Go To > Timeline Start')
             if not r.get('ok'):
                 raise Stop('Playback > Go To > Timeline Start: %s' % r.get('error'))
-            until(lambda: s.look().clips[0]['selected'], 5)
+            until(lambda: s.look().clips[0]['selected'], 15)
             if not s.clips[0]['selected']:
                 raise Stop('the strip did not go back to clip 01')
         s.names()
@@ -462,10 +498,10 @@ def main():
             out['note'] = 'had a grade before, so the badge does not prove the match: %s' % before
         for g in ([[t] for t in ts] if a.one_by_one else [ts]):
             old = {(q[0], q[2]): q[7] if q[4] else '' for q in pieces(a.inside_multicam)} if ps and not a.reset_first else {}
-            got = match(s, ref, g, a.match_wait)
+            got = copy_grade(s, ref, g) if a.copy_grade else match(s, ref, g, a.match_wait)
             if ps:
                 key = {n: (order[n - 1][0], order[n - 1][2]) for n in g}
-                select(s, [ref])
+                select(s, [next(n for n in (ref, 1, 2, 3) if n not in g)])
                 real = proven(a.inside_multicam, list(key.values()), old)
                 bad = [n for n in g if key[n] not in real]
                 if bad:
