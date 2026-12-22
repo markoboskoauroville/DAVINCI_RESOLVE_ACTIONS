@@ -10,9 +10,10 @@ clip, and then you match it using shot match this clip ... you need to write a s
 
 --reference / --targets: the strip's number, or the clip's start timecode as the strip shows it (add @V1 when two tracks
 share it); targets "all" = every clip but the reference. --one-by-one matches each target alone (default: all in one go).
---lightest (Marko, 22.12.2026: "sample it every one second, and then grade this whole section by that lightest frame"): for a piece
-whose exposure moves inside it. Its own file is sampled once a second (a short piece at least 8 times), its thumbnail is dragged to the
-lightest frame (Shot Match reads the thumbnail's frame, not the playhead's) and it is matched, one target after the other; the darker moments stay darker. With --inside-multicam.
+WHICH FRAME (measured 22.12.2026 on the numbers Resolve stores, ShotMatchParams): Shot Match reads the FIRST FRAME of the reference and of the
+target. Dragging a thumbnail or moving the playhead changes nothing: all 33 numbers stay the same. Another frame counts only when a piece starts on it.
+--lightest --dry (with --inside-multicam): only finds the lightest frame of each target (sampled once a second); without --dry it is refused.
+Inside a multicam every match is checked in the project file (grade there, and new), not only by its badge; no grade = failed, exit 1.
 --inside-multicam opens that multicam from the current timeline first. --quiet-for S: wait until the Mac is quiet (5).
 
 The scripting API (21.2) has no Shot Match and cannot see inside a multicam, so the script works the Color page: menus and
@@ -87,7 +88,7 @@ def viewer_titles(ns):
 
 
 def pieces(name):
-    """[track, clip, start, end, has a correction, file, source frame at its start] of the multicam (or timeline) `name`, from a project export"""
+    """[track, clip, start, end, has a correction, file, source frame at its start, the grade itself] of the multicam (or timeline) `name`, from a project export"""
     f = os.path.join(tempfile.gettempdir(), 'resolve-pieces-%d.drp' % os.getpid())
     if not api('result = pm.ExportProject(project.GetName(), %r, False)' % f):
         raise Stop('the project export failed')
@@ -103,7 +104,7 @@ def pieces(name):
                 g = lambda k: re.search('<%s>(.*?)</%s>' % (k, k), c, re.S)
                 a = int(g('Start').group(1))
                 tr.append([i + 1, g('Name').group(1), a, a + int(g('Duration').group(1)), '<HasCorrection>true' in c,
-                           html.unescape((g('MediaFilePath') or [0, ''])[1]), int((g('In') or [0, 0])[1])])
+                           html.unescape((g('MediaFilePath') or [0, ''])[1]), int((g('In') or [0, 0])[1]), (g('Body') or [0, ''])[1]])
         out.append((ident, tr))
     os.remove(f)
     # the multicam is the container whose clips are real files, not pieces of the multicam itself
@@ -274,38 +275,20 @@ def reset(s, ns):
     return done
 
 
-def scrub(s, n, want, fps, tol=3):
-    """the thumbnail of clip n to a frame: Shot Match reads the THUMBNAIL's frame of a clip (its first one until somebody drags it),
-    not the playhead's (tried 22.12.2026). A drag moves it by the way of the hand; the strip shows its timecode, so it is steered."""
-    fr = lambda t: ((int(t[:2]) * 60 + int(t[3:5])) * 60 + int(t[6:8])) * fps + int(t[9:11])
-    x, y = s.xy(n)
-    rate, seen = 1.1, []
-    for _ in range(9):
-        now = until(lambda: s.names().clips[n - 1]['start'], 4, .4)
-        if not now:
-            raise Stop('the timecode over clip %02d cannot be read' % n)
-        d = fr(want) - fr(now)
-        seen.append(now)
-        if abs(d) <= tol:
-            s.starts[n] = now
-            return now
-        if len(seen) > 1 and seen[-2] != now and px:
-            rate = max(.2, abs(fr(now) - fr(seen[-2])) / abs(px))
-        px = max(-60, min(60, round(d / rate))) or (1 if d > 0 else -1)
-        if abs(px) < 8:                                         # a short drag is taken for a click: a long one there, a shorter one back
-            px = 8 if px > 0 else -8
-        check(s.tl)
-        do('MouseClickDrag "Left", %d, %d, %d, %d, 40' % (x - px // 2, y, x - px // 2 + px, y))
-        time.sleep(1)
-    raise Stop('the thumbnail of clip %02d stands at %s, wanted %s; not matched' % (n, seen, want))
+def proven(name, starts, old, seconds=6):
+    """the pieces that hold a grade in the project file, and another one than before the match; the badge alone once lied.
+    Resolve writes a grade into the project only when ANOTHER clip is selected (tried 22.12.2026): select the reference before this."""
+    got = []
+    def look():
+        new = {(q[0], q[2]): q for q in pieces(name)}
+        got[:] = [k for k in starts if k in new and new[k][4] and new[k][7] and new[k][7] != old.get(k)]
+        return len(got) == len(starts)
+    until(look, seconds, .7)
+    return got
 
 
-def match(s, ref, ns, wait, at=None, fps=25):
+def match(s, ref, ns, wait):
     select(s, ns)
-    if at:
-        at['used'] = scrub(s, ns[0], at['at'], fps)
-        if {c['n'] for c in s.look().clips if c['selected']} != set(ns) or not s.unmoved():
-            raise Stop('the selection changed on the way to %s; not matched' % at['at'])
     check(s.tl)
     x, y = s.xy(ref)
     big = lambda: [w['frame'] for w in ax.windows(APP).get('windows', []) if w['frame']['w'] < 600 and w['frame']['h'] > 200]
@@ -411,6 +394,8 @@ def main():
         p.error('--reference or --list')
     if a.lightest and not (a.inside_multicam and a.targets != 'all' and all(':' in t for t in a.targets.split(','))):
         p.error('--lightest needs --inside-multicam and targets by timecode')
+    if a.lightest and not a.dry:
+        p.error('--lightest cannot match: Shot Match reads the first frame of a piece, whatever its thumbnail shows (see --help); --lightest --dry finds the frame')
     out = {'ok': False, 'reference': None, 'targets': [], 'reset': [], 'matched': [], 'not_matched': []}
     code = 1
     held = False
@@ -466,21 +451,33 @@ def main():
         fps = fps if ps else 25
         ref = pick(s, a.reference, ps, fps)
         ts = [c['n'] for c in s.clips if c['n'] != ref] if a.targets == 'all' else [pick(s, t, ps, fps) for t in a.targets.split(',')]
-        at = dict(zip(ts, (at[t] for t in a.targets.split(',')))) if at else at
         if ref in ts:
             raise Stop('the reference is among the targets')
         out['reference'], out['targets'] = ref, ts
+        order = sorted(ps.values(), key=lambda q: (q[2], q[0]))
         if a.reset_first:
             out['reset'] = reset(s, ts)
         before = [n for n in ts if s.clips[n - 1]['graded']]
-        if before:
+        if before and not ps:
             out['note'] = 'had a grade before, so the badge does not prove the match: %s' % before
-        for g in ([[t] for t in ts] if a.one_by_one or at else [ts]):
-            got = match(s, ref, g, a.match_wait, at.get(g[0]), fps)
+        for g in ([[t] for t in ts] if a.one_by_one else [ts]):
+            old = {(q[0], q[2]): q[7] if q[4] else '' for q in pieces(a.inside_multicam)} if ps and not a.reset_first else {}
+            got = match(s, ref, g, a.match_wait)
+            if ps:
+                key = {n: (order[n - 1][0], order[n - 1][2]) for n in g}
+                select(s, [ref])
+                real = proven(a.inside_multicam, list(key.values()), old)
+                bad = [n for n in g if key[n] not in real]
+                if bad:
+                    out['not_in_project'] = out.get('not_in_project', []) + bad
+                    say('NO NEW GRADE in the project file for', bad)
+                got = [n for n in g if n not in bad]
             out['matched'] += got
             say('matched', got, 'of', g)
         out['not_matched'] = [t for t in ts if t not in out['matched']]
         out['ok'] = not out['not_matched']
+        if out.get('not_in_project'):
+            out['error'] = 'Shot Match left no new grade in the project file for clip %s' % out['not_in_project']
         code = 0 if out['ok'] else 1
     except Stop as e:
         out['error'], code = str(e), e.code
