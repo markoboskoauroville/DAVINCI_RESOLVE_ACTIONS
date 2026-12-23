@@ -170,3 +170,16 @@ renamed .app and removes the old one. MULTICAM (app/MultiCam.swift, tab MULTICAM
 G815 Lights v41 posts `community.auroville.g815.multicam` {key} instead of opening a page while Resolve is in front and
 `modules.multicam` is true; G1/G2 = Timeline > Razor then Edit > Multicam > Next/Previous Angle, G3 = Timeline >
 Multicam Editing, G4/G5 = Next/Previous Angle without a cut. All through Resolve's menu bar (AXPress), no key bindings.
+
+## 23.12.2026, v30: MULTICAM with fixed angles
+G1 = cut to camera 1, G2 = cut to camera 2, G3 = multicam mode (unchanged), G4 = the clip under the parked playhead to angle 1,
+G5 = to angle 2, no cut. Resolve's own actions editMulticamCutToAngle1/2 and editMulticamSwitchToAngle1/2 (ids read from his
+preset), shortcuts ⌘⌥⌃⇧ 6 7 8 9. One table: MULTICAM_KEYS in app/MultiCam.swift; tests/test_multicam_keys.py holds it and
+scripts/resolve_keys_add.py together. **Not yet tried in Resolve**: the shortcuts are written only with Resolve closed.
+With Resolve closed: `~/Developer/DAVINCI_RESOLVE_ACTIONS/scripts/multicam_keys_install.sh` (shortcuts + v30 together; v30
+without the shortcuts leaves G1 G2 G4 G5 dead). Then, on a COPY of a multicam timeline, read the clip names through the API:
+1. G2 in the middle of an angle 1 clip: two pieces, the right one angle 2. G1 further on: the right piece angle 1.
+2. G5, then G4 with the playhead parked: the angle changes, the number of clips does not.
+3. G4 on angle 1 again: nothing changes. G1 inside an angle 1 clip: wanted is NO cut; what Resolve does is not measured. If it
+   cuts, the app must first read the clip's angle.
+4. The same with the source viewer hidden (single viewer): Switch to Angle may need the multicam viewer (LESSONS.md).

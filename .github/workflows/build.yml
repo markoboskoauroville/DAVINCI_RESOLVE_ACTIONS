@@ -26,6 +26,8 @@ jobs:
           swiftc -O -swift-version 5 -parse-as-library app/HangNote.swift tests/HangNoteTests.swift -o build/hang_tests
           build/hang_tests
           python3 tests/test_hang.py
+      - name: Multicam key table
+        run: python3 tests/test_multicam_keys.py
       - name: Build
         run: SIGN=- NO_INSTALL=1 ./build.sh
       - name: Pack

@@ -118,7 +118,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
         add("J K L → Resolve from anywhere", #selector(flipJKL), state: on["jkl"]!)
-        add("MultiCam on G1–G5", #selector(flipMultiCam), state: on["multicam"]!)
+        add("MultiCam: G1 G2 cut to camera 1 2, G3 mode, G4 G5 switch to angle 1 2", #selector(flipMultiCam), state: on["multicam"]!)
         menu.addItem(.separator())
         add("ACTIONS", nil)
         for a in actions.list { add("  " + a.name + (actions.hotkeys[a.id].map { "  (\($0))" } ?? ""), #selector(runAction(_:)), a.id) }
@@ -289,7 +289,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ModuleHead(title: "MULTICAM", on: u.on["multicam"]!, set: { u.setModule("multicam", $0) },
                                value: multicam.modeOn == true ? "MODE ON" : multicam.modeOn == false ? "MODE OFF" : "")
-                    Small(text: "While it is ON and Resolve is in front, the G-keys of the G815 are the multicam keys instead of the pages. Each one sends a Resolve shortcut (⌘⌥⌃⇧ 1 Razor, 3 Multicam Editing, 4 Next Angle, 5 Previous Angle; added by scripts/resolve_keys_add.py), so it works with any number of angles. Click a row to try it.")
+                    Small(text: "While it is ON and Resolve is in front: G1 cuts to camera 1, G2 cuts to camera 2, G3 is multicam mode on and off. Park the playhead on a clip: G4 switches it to angle 1, G5 to angle 2, without a cut. Each key sends a Resolve shortcut (⌘⌥⌃⇧ 6, 7, 3, 8, 9; added by scripts/resolve_keys_add.py while Resolve is closed). Click a row to try it.")
                     ForEach(MULTICAM_KEYS, id: \.key) { k in
                         HStack(spacing: 8) {
                             Text("G\(k.key)").font(.system(size: 13, weight: .bold, design: .monospaced))

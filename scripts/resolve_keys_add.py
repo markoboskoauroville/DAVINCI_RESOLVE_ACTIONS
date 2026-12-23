@@ -4,7 +4,7 @@ there. Marko, 21.12.2026: "Please create a shortcut for switching angle and map 
 the modifier key Command Option Control Shift." Resolve reads the file at start and writes it when it quits: run it only
 while Resolve is closed. A copy of the file is kept beside it (.bak-<time>) first.
 
-    python3 resolve_keys_add.py            the MULTICAM shortcuts (⌘⌥⌃⇧ 1 Razor, 3 Multicam Editing, 4 Next / 5 Previous Angle)
+    python3 resolve_keys_add.py            the MULTICAM shortcuts (⌘⌥⌃⇧ 3 Multicam Editing, 6 / 7 Cut to Angle 1 / 2, 8 / 9 Switch to Angle 1 / 2)
     python3 resolve_keys_add.py --check    only says what is missing
 
 Format (OXI_CONTROLLER tools/resolve_keys.py): <PresetListBA> hex of a Qt stream: uint32 presets, uint32 1, QString name,
@@ -15,8 +15,9 @@ import os, re, shutil, struct, subprocess, sys, time
 
 PRESET = os.path.expanduser("~/Library/Preferences/Blackmagic Design/DaVinci Resolve/keyboard.preset.xml")
 HYPER = 0x1E000000
-WANT = {"editBladeRazor": HYPER | 0x31, "timelineMulticamEditing": HYPER | 0x33,
-        "editMulticamNextAngle": HYPER | 0x34, "editMulticamPrevAngle": HYPER | 0x35}
+WANT = {"timelineMulticamEditing": HYPER | 0x33,                                                        # G3
+        "editMulticamCutToAngle1": HYPER | 0x36, "editMulticamCutToAngle2": HYPER | 0x37,                # G1, G2 (v30)
+        "editMulticamSwitchToAngle1": HYPER | 0x38, "editMulticamSwitchToAngle2": HYPER | 0x39}          # G4, G5 (v30)
 
 
 def parse(b):

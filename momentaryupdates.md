@@ -238,3 +238,9 @@ Found: the G-keys arrived; Resolve had Edit > Multicam > Next / Previous Angle g
 **Status:** v27 building; shortcuts to be written with Resolve closed, then tested.
 Tested 21.12.2026 on a copy of the timeline (API read of the clip names): G3 mode on; G4 s66 → s75; G5 back to s66; G1 split at the playhead, the right piece s75; G2 split, the right piece s66. Next / Previous Angle do nothing while Multicam Editing is off (Resolve starts with it off): v28 turns it on first.
 **Status:** v28 installed and passed (G4 with Multicam Editing off: mode turned on, s66 → s75), 21.12.2026.
+
+## 23.12.2026: MULTICAM with fixed angles (v30)
+> "Let us fix our workflow for multicam. It is not working well for me: G1: switch to camera 1. G2: switch to camera 2. G3 is now the same, going to multicam mode. G4 and G5: G4 is switching the angle without cutting it if I park the head somewhere, then switch to angle 1 or angle 2. Please fix my workflow."
+
+Reading: G1 / G2 = cut to angle 1 / 2, G3 unchanged, G4 / G5 = switch to angle 1 / 2 without a cut.
+**Status:** v30 built by GitHub; not installed and not tried in Resolve (he is editing): scripts/multicam_keys_install.sh once Resolve is closed.
