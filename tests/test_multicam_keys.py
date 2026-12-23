@@ -9,11 +9,12 @@ import resolve_keys_add as rk
 
 WANTED = {1: "editMulticamCutToAngle1", 2: "editMulticamCutToAngle2", 3: "timelineMulticamEditing",
           4: "editMulticamSwitchToAngle1", 5: "editMulticamSwitchToAngle2"}
-DIGIT = {18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9", 29: "0"}   # Mac key codes
+KEY = {(20, "HYPER"): rk.HYPER | 0x33, (83, "CUT"): 0x3C000031, (84, "CUT"): 0x3C000032,          # Mac key code, modifiers
+       (83, "PAD"): 0x20000031, (84, "PAD"): 0x20000032}                                       # -> code in the preset
 
 src = open(os.path.join(ROOT, "app", "MultiCam.swift"), encoding="utf-8").read()
-rows = re.findall(r'MultiCamKey\(key: (\d), action: "(\w+)", code: (\d+),', src)
-table = {int(k): (a, int(c)) for k, a, c in rows}
+rows = re.findall(r'MultiCamKey\(key: (\d), action: "(\w+)", code: (\d+), mods: (\w+),', src)
+table = {int(k): (a, (int(c), m)) for k, a, c, m in rows}
 bad = 0
 def check(ok, what):
     global bad
@@ -23,7 +24,7 @@ check(len(rows) == 5, "five rows in the table")
 for k, a in WANTED.items():
     got = table.get(k, (None, None))
     check(got[0] == a, "G%d is %s (is %s)" % (k, a, got[0]))
-    check(got[1] in DIGIT and rk.WANT.get(a) == rk.HYPER | ord(DIGIT[got[1]]), "G%d sends the shortcut the script writes for it" % k)
+    check(got[1] in KEY and rk.WANT.get(a) == KEY[got[1]], "G%d sends the shortcut of the preset" % k)
 check(len(set(rk.WANT.values())) == len(rk.WANT), "no shortcut is written twice")
 print("all passed" if not bad else "%d failed" % bad)
 sys.exit(1 if bad else 0)

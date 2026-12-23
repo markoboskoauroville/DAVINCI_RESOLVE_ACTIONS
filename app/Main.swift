@@ -289,7 +289,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ModuleHead(title: "MULTICAM", on: u.on["multicam"]!, set: { u.setModule("multicam", $0) },
                                value: multicam.modeOn == true ? "MODE ON" : multicam.modeOn == false ? "MODE OFF" : "")
-                    Small(text: "While it is ON and Resolve is in front: G1 cuts to camera 1, G2 cuts to camera 2, G3 is multicam mode on and off. Park the playhead on a clip: G4 switches it to angle 1, G5 to angle 2, without a cut. Each key sends a Resolve shortcut (⌘⌥⌃⇧ 6, 7, 3, 8, 9; added by scripts/resolve_keys_add.py while Resolve is closed). Click a row to try it.")
+                    Small(text: "While it is ON and Resolve is in front: G1 cuts to camera 1, G2 cuts to camera 2, G3 is multicam mode on and off. Park the playhead on a clip: G4 switches it to angle 1, G5 to angle 2, without a cut. Each key sends a Resolve shortcut from your own preset (⌃⌥⌘ Num 1 and 2, ⌘⌥⌃⇧ 3, Num 1 and 2), also during playback. Keep both viewers open. Click a row to try it.")
                     ForEach(MULTICAM_KEYS, id: \.key) { k in
                         HStack(spacing: 8) {
                             Text("G\(k.key)").font(.system(size: 13, weight: .bold, design: .monospaced))

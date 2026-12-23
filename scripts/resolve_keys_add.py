@@ -4,20 +4,21 @@ there. Marko, 21.12.2026: "Please create a shortcut for switching angle and map 
 the modifier key Command Option Control Shift." Resolve reads the file at start and writes it when it quits: run it only
 while Resolve is closed. A copy of the file is kept beside it (.bak-<time>) first.
 
-    python3 resolve_keys_add.py            the MULTICAM shortcuts (⌘⌥⌃⇧ 3 Multicam Editing, 6 / 7 Cut to Angle 1 / 2, 8 / 9 Switch to Angle 1 / 2)
+    python3 resolve_keys_add.py            the MULTICAM shortcuts (⌘⌥⌃⇧ 3 Multicam Editing, ⌃⌥⌘ Num 1 / 2 Cut to, Num 1 / 2 Switch to Angle 1 / 2)
     python3 resolve_keys_add.py --check    only says what is missing
 
 Format (OXI_CONTROLLER tools/resolve_keys.py): <PresetListBA> hex of a Qt stream: uint32 presets, uint32 1, QString name,
 uint32 blob length (everything after it), uint32 1, uint32 actions, per action QString id, uint32 shortcuts, per shortcut
-uint32 keys + key codes (key | 0x02000000 ⇧, 0x04000000 ⌘, 0x08000000 ⌥, 0x10000000 ⌃).
+uint32 keys + key codes (key | 0x02000000 ⇧, 0x04000000 ⌘, 0x08000000 ⌥, 0x10000000 ⌃, 0x20000000 keypad).
 """
 import os, re, shutil, struct, subprocess, sys, time
 
 PRESET = os.path.expanduser("~/Library/Preferences/Blackmagic Design/DaVinci Resolve/keyboard.preset.xml")
 HYPER = 0x1E000000
-WANT = {"timelineMulticamEditing": HYPER | 0x33,                                                        # G3
-        "editMulticamCutToAngle1": HYPER | 0x36, "editMulticamCutToAngle2": HYPER | 0x37,                # G1, G2 (v30)
-        "editMulticamSwitchToAngle1": HYPER | 0x38, "editMulticamSwitchToAngle2": HYPER | 0x39}          # G4, G5 (v30)
+PAD, CUT = 0x20000000, 0x3C000000        # keypad; keypad + ⌃⌥⌘
+WANT = {"timelineMulticamEditing": HYPER | 0x33,                                                  # G3
+        "editMulticamCutToAngle1": CUT | 0x31, "editMulticamCutToAngle2": CUT | 0x32,              # G1, G2 (v30)
+        "editMulticamSwitchToAngle1": PAD | 0x31, "editMulticamSwitchToAngle2": PAD | 0x32}        # G4, G5 (v30)          # G4, G5 (v30)
 
 
 def parse(b):

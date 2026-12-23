@@ -13,26 +13,30 @@
 // preset by scripts/resolve_keys_add.py: ⌘⌥⌃⇧1 Razor, ⌘⌥⌃⇧3 Multicam Editing, ⌘⌥⌃⇧4 Next Angle, ⌘⌥⌃⇧5 Previous Angle.
 // v30 (23.12.2026, Marko: "G1: switch to camera 1. G2: switch to camera 2. G3 is now the same ... G4 is switching the angle
 // without cutting it if I park the head somewhere, then switch to angle 1 or angle 2"): fixed angles instead of next /
-// previous, with Resolve's own actions, one shortcut each (this replaces the list at the top):
-//   G1  cut to angle 1     ⌘⌥⌃⇧6 editMulticamCutToAngle1       G4  switch to angle 1   ⌘⌥⌃⇧8 editMulticamSwitchToAngle1
-//   G2  cut to angle 2     ⌘⌥⌃⇧7 editMulticamCutToAngle2       G5  switch to angle 2   ⌘⌥⌃⇧9 editMulticamSwitchToAngle2
-//   G3  multicam mode      ⌘⌥⌃⇧3 timelineMulticamEditing
-// His preset had them on the keypad only (⌃⌥⌘ Num 1 / 2, Num 1 / 2); a bare keypad digit can land in the timecode box.
+// previous, with Resolve's own actions and the shortcuts already in his preset (this replaces the list at the top):
+//   G1  cut to angle 1   ⌃⌥⌘ Num 1  editMulticamCutToAngle1     G4  switch to angle 1   Num 1  editMulticamSwitchToAngle1
+//   G2  cut to angle 2   ⌃⌥⌘ Num 2  editMulticamCutToAngle2     G5  switch to angle 2   Num 2  editMulticamSwitchToAngle2
+//   G3  multicam mode    ⌘⌥⌃⇧3      timelineMulticamEditing
+// Measured 23.12.2026 in "test project": they work while the timeline plays, at 1x and 2x, and playback goes on. With the
+// source viewer hidden (single viewer) a bare Num digit goes to the timecode box (LESSONS.md): two viewers for G4 / G5.
 // The G-keys belong to G815 Lights (HID++): while this module is on and this app runs, it posts the distributed
 // notification community.auroville.g815.multicam {key: 1...5} instead of opening a page, and this module acts on it.
 // G815 Lights reads "modules.multicam" in ~/.config/resolve-actions.json at each press.
 import AppKit
 import ApplicationServices
 
-struct MultiCamKey { let key: Int; let action: String; let code: CGKeyCode; let name: String; let what: String; let done: String }
-// action = Resolve's id in the keyboard preset, code = the digit's key code, sent with ⌘⌥⌃⇧. scripts/resolve_keys_add.py
-// writes the same shortcuts; tests/test_multicam_keys.py holds the two together.
+struct MultiCamKey { let key: Int; let action: String; let code: CGKeyCode; let mods: CGEventFlags; let name: String; let what: String; let done: String }
+// action = Resolve's id in the keyboard preset, code + mods = its shortcut there. scripts/resolve_keys_add.py holds the
+// same shortcuts (and adds a missing one); tests/test_multicam_keys.py keeps the two together.
+let HYPER: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+let CUT: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskNumericPad]
+let PAD: CGEventFlags = [.maskNumericPad]
 let MULTICAM_KEYS = [
-    MultiCamKey(key: 1, action: "editMulticamCutToAngle1", code: 22, name: "CUT TO CAMERA 1", what: "Cuts at the playhead; the piece after it is angle 1", done: "cut to camera 1 sent"),
-    MultiCamKey(key: 2, action: "editMulticamCutToAngle2", code: 26, name: "CUT TO CAMERA 2", what: "Cuts at the playhead; the piece after it is angle 2", done: "cut to camera 2 sent"),
-    MultiCamKey(key: 3, action: "timelineMulticamEditing", code: 20, name: "MULTICAM MODE", what: "Timeline > Multicam Editing, on and off", done: "multicam mode"),
-    MultiCamKey(key: 4, action: "editMulticamSwitchToAngle1", code: 28, name: "SWITCH TO ANGLE 1", what: "The clip under the parked playhead becomes angle 1, no cut", done: "switch to angle 1 sent"),
-    MultiCamKey(key: 5, action: "editMulticamSwitchToAngle2", code: 25, name: "SWITCH TO ANGLE 2", what: "The clip under the parked playhead becomes angle 2, no cut", done: "switch to angle 2 sent"),
+    MultiCamKey(key: 1, action: "editMulticamCutToAngle1", code: 83, mods: CUT, name: "CUT TO CAMERA 1", what: "Cuts at the playhead; the piece after it is angle 1", done: "cut to camera 1 sent"),
+    MultiCamKey(key: 2, action: "editMulticamCutToAngle2", code: 84, mods: CUT, name: "CUT TO CAMERA 2", what: "Cuts at the playhead; the piece after it is angle 2", done: "cut to camera 2 sent"),
+    MultiCamKey(key: 3, action: "timelineMulticamEditing", code: 20, mods: HYPER, name: "MULTICAM MODE", what: "Timeline > Multicam Editing, on and off", done: "multicam mode"),
+    MultiCamKey(key: 4, action: "editMulticamSwitchToAngle1", code: 83, mods: PAD, name: "SWITCH TO ANGLE 1", what: "The clip under the parked playhead becomes angle 1, no cut", done: "switch to angle 1 sent"),
+    MultiCamKey(key: 5, action: "editMulticamSwitchToAngle2", code: 84, mods: PAD, name: "SWITCH TO ANGLE 2", what: "The clip under the parked playhead becomes angle 2, no cut", done: "switch to angle 2 sent"),
 ]
 let MENU_MODE = ["Timeline", "Multicam Editing"]
 let KEY_MODE: CGKeyCode = 20
@@ -68,10 +72,10 @@ final class MultiCamModule: ObservableObject {
             // v28 (21.12.2026, tested): the angle keys do nothing while Multicam Editing is off (Resolve starts with it
             // off), so the cut and switch keys turn it on first
             if k != 3, MultiCamModule.ticked(MENU_MODE) == false {
-                _ = MultiCamModule.keys([KEY_MODE]); Thread.sleep(forTimeInterval: 0.3)
+                _ = MultiCamModule.send(KEY_MODE, HYPER); Thread.sleep(forTimeInterval: 0.3)
                 DispatchQueue.main.async { self.modeOn = true }
             }
-            var r = MultiCamModule.keys([job.code])
+            var r = MultiCamModule.send(job.code, job.mods)
             if k == 3 {
                 Thread.sleep(forTimeInterval: 0.25)
                 let m = MultiCamModule.ticked(MENU_MODE)
@@ -85,24 +89,20 @@ final class MultiCamModule: ObservableObject {
         }
     }
 
-    /// ⌘⌥⌃⇧ + each key, one after the other, to Resolve. Resolve takes keys only while active: from the window (Resolve
+    /// One shortcut to Resolve. Resolve takes keys only while active: from the window (Resolve
     /// behind) the focus is lent without raising it and given back (JKL.swift). "" when sent.
-    static func keys(_ codes: [CGKeyCode]) -> String {
+    static func send(_ code: CGKeyCode, _ mods: CGEventFlags) -> String {
         guard let resolve = resolveApp() else { return "DaVinci Resolve is not running" }
         var from: NSRunningApplication?
         if !resolveFront() {
             DispatchQueue.main.sync { from = NSWorkspace.shared.frontmostApplication; focusWithoutRaise(resolve) }
             Thread.sleep(forTimeInterval: 0.08)
         }
-        let flags: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
-        for c in codes {
-            for down in [true, false] {
-                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: down) else { return "could not make the key" }
-                e.flags = flags
-                e.postToPid(resolve.processIdentifier)
-                Thread.sleep(forTimeInterval: 0.03)
-            }
-            Thread.sleep(forTimeInterval: 0.12)        // one lands before the next
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return "could not make the key" }
+            e.flags = mods
+            e.postToPid(resolve.processIdentifier)
+            Thread.sleep(forTimeInterval: 0.03)
         }
         if let a = from, a.bundleIdentifier != BUNDLE {
             Thread.sleep(forTimeInterval: 0.3)
