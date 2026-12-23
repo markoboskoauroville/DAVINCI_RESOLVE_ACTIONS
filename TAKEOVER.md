@@ -176,7 +176,7 @@ G1 = cut to camera 1, G2 = cut to camera 2, G3 = multicam mode (unchanged), G4 =
 angle 2, no cut. Resolve's own actions, sent with the shortcuts ALREADY in his preset: editMulticamCutToAngle1/2 = ⌃⌥⌘ Num 1/2,
 editMulticamSwitchToAngle1/2 = Num 1/2. Table: MULTICAM_KEYS in app/MultiCam.swift; tests/test_multicam_keys.py.
 Measured in Resolve 21.2.2, project "test project" (a copy of BozicniKoncert, kept for tests; make a duplicate timeline, delete
-it after), the keys posted by a test script, not yet by the installed v30:
+it after), the keys posted by a test script; v30 installed the same day, its G-keys not yet tried:
 - stopped and playing at 1x and 2x: right angle, playback goes on, the viewer changes, cuts stand 80 / 160 frames apart for
   presses 3.2 s apart. G4 / G5 change the angle and add no cut.
 - G1 / G2 on the angle the clip already has: Resolve cuts anyway (same angle on both sides). Not prevented.

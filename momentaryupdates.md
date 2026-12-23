@@ -245,4 +245,4 @@ Tested 21.12.2026 on a copy of the timeline (API read of the clip names): G3 mod
 Reading: G1 / G2 = cut to angle 1 / 2, G3 unchanged, G4 / G5 = switch to angle 1 / 2 without a cut.
 > "the keyboard shortcuts for editing multicam should work on the fly ... like driving a live production switcher ... so I can edit on the fly and with 2x speed."
 
-**Status:** all five shortcuts proven in "test project", stopped and during playback (G1 G2 G4 G5 at 1x and 2x, G3 at 1x). v30 waits for GitHub's Mac runner; then install and one try through the G-keys.
+**Status:** v30 built and installed 23.12.2026. All five shortcuts proven in "test project", stopped and during playback (G1 G2 G4 G5 at 1x and 2x, G3 at 1x), from a test script; the G-keys through v30 are for him to try.
