@@ -64,9 +64,13 @@ final class PagesModule: ObservableObject {
     init() {
         // a helper left from an app that was killed while it waited inside Resolve's API (it holds Python's lock there,
         // so neither its own checks nor SIGTERM can end it): its parent is launchd now (22.10.2026)
-        for name in ["scripts/pages_helper.py", "scripts/resolve_router.py", "Resources/scripts/"] {
-            let k = Process(); k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill"); k.arguments = ["-9", "-P", "1", "-f", name]
-            try? k.run(); k.waitUntilExit()
+        // v29: never hang_restart.py. It outlives the app on purpose (the Star quits the app together with Resolve), and
+        // killing it here left the restart of 22.12.2026 half done, its note "restarting" for ever
+        let k = Process(), out = Pipe()
+        k.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep"); k.arguments = ["-P", "1", "-fl", "scripts/"]; k.standardOutput = out
+        if (try? k.run()) != nil {
+            let t = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); k.waitUntilExit()
+            for pid in orphans(t) { kill(pid, SIGKILL) }
         }
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.checkPrefs() } }
 

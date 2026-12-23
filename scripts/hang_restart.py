@@ -10,6 +10,7 @@ The half-written file of the hung job goes to the Trash first: never overwrite.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -18,6 +19,8 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hang_watch as hw                                          # noqa: E402
 
+OPEN_WAIT = 270     # seconds for Resolve and its project to come back
+OPEN_LOOK = 3
 QUALITY = 10000      # kbps; the render job list does not carry the bit rate (Elevate Media: 10 Mbit/s, video-over-internet.md)
 
 
@@ -48,6 +51,13 @@ def resolve_up():
     return subprocess.run(['pgrep', '-f', 'DaVinci Resolve.app/Contents/MacOS/Resolve'], capture_output=True).returncode == 0
 
 
+def macro(*a):
+    try:
+        subprocess.run(['macro', *a], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):                 # v29: a macro that hangs is no reason to stop half way
+        pass
+
+
 def save_and_quit(up, wait=60):
     """MANTRA 31.57 (Marko 6.11.2026): Cmd+S, then Cmd+Q, through Macro Recorder; if Resolve ignores it, macro ax-quit,
     then SIGTERM, last SIGKILL. `up` tells whether Resolve still runs. Returns how it went."""
@@ -57,11 +67,11 @@ def save_and_quit(up, wait=60):
                 return True
             time.sleep(2)
         return not up()
-    subprocess.run(['macro', 'do', 'WinActivate "DaVinci Resolve"\\nSleep 500\\nSend "{Cmd down}s{Cmd up}"\\nSleep 2000\\n'
-                    'Send "{Cmd down}q{Cmd up}"'], capture_output=True, timeout=60)
+    macro('do', 'WinActivate "DaVinci Resolve"\\nSleep 500\\nSend "{Cmd down}s{Cmd up}"\\nSleep 2000\\n'
+          'Send "{Cmd down}q{Cmd up}"')
     if gone(wait):
         return 'saved and quit'
-    subprocess.run(['macro', 'ax-quit', 'DaVinci Resolve'], capture_output=True, timeout=60)
+    macro('ax-quit', 'DaVinci Resolve')
     if gone(30):
         return 'ax-quit'
     subprocess.run(['pkill', '-TERM', '-x', 'Resolve'])
@@ -73,7 +83,31 @@ def save_and_quit(up, wait=60):
 
 
 def main():
+    """v29: every way out writes an end. SIGKILL cannot be caught: then the pid in the note tells (hang_watch.stale)."""
+    def leave(sig, _):
+        raise SystemExit('stopped by signal %d' % sig)
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, leave)
+    why = 'it stopped before the end'
+    try:
+        restart()
+    except BaseException as e:                                   # noqa: BLE001
+        why = str(e) or type(e).__name__
+        raise
+    finally:
+        st = hw.read_state()
+        if st.get('state') == 'restarting':
+            fail(st, 'the restart of DaVinci Resolve did not finish: %s' % why)
+
+
+def fail(st, why):
+    st.update(state='hung', kind='RESTART', why=why, restart=False, final=True)
+    hw.write_state(st)
+
+
+def restart():
     st = hw.read_state()
+    st.pop('final', None)
     snap = st.get('snap') or {}
     jobs, project = snap.get('jobs') or [], snap.get('project') or st.get('project')
     st.update(state='restarting', step='quitting DaVinci Resolve', since=time.time())
@@ -84,14 +118,19 @@ def main():
     for j in jobs:
         f = os.path.join(j.get('dir') or '', j.get('file') or '')
         if j.get('status') == 'Rendering' and os.path.isfile(f):
-            os.remove(f)                                          # a half-written file is deleted, never kept
+            try:
+                os.remove(f)                                      # a half-written file is deleted, never kept
+            except OSError:
+                pass
 
     st.update(step='opening DaVinci Resolve (it was %s)' % how)
     hw.write_state(st)
     subprocess.run(['open', '-a', 'DaVinci Resolve'])
     ok = False
-    for _ in range(90):                                          # up to 4.5 min for Resolve and its project
-        time.sleep(3)
+    end = time.time() + OPEN_WAIT
+    while time.time() < end:
+        time.sleep(OPEN_LOOK)
+        hw.write_state(st)                                       # still at it: the note stays fresh
         a = run('p = pm.LoadProject(%r) or pm.GetCurrentProject(); result = p.GetName() if p else None' % project, 60)
         if a.get('ok') and a.get('result') == project:
             ok = True
@@ -102,8 +141,7 @@ def main():
         hw.say('DaVinci is back.')
         return
     if not ok:
-        st.update(state='hung', kind='RESTART', why='DaVinci Resolve did not come back with %s' % project, restart=False)
-        hw.write_state(st)
+        fail(st, 'DaVinci Resolve did not come back with %s' % project)
         hw.say('I restarted DaVinci, but the project did not open. Please look at it.')
         return
 
@@ -147,9 +185,7 @@ result = {"jobs": new, "started": bool(started), "notes": notes}
         hw.write_state(st)
         hw.say('DaVinci is back. %d renders started again.' % len(r['jobs']))
     else:
-        st.update(state='hung', kind='RESTART', why='the jobs did not start again: %s' % (r.get('notes') or a.get('error')),
-                  restart=False)
-        hw.write_state(st)
+        fail(st, 'the jobs did not start again: %s' % (r.get('notes') or a.get('error')))
         hw.say('I restarted DaVinci, but the renders did not start again. Please look at it.')
 
 

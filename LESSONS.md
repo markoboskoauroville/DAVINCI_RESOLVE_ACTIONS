@@ -58,3 +58,12 @@ steps.py keys its state on the run id the app writes, never on module state alon
 Poll the mouse (macOS draws a status item once per display, only one copy owns the button, so a tracking area misses the other display). The panel needs `titleVisibility = .hidden` for the one-title guard. A non-activating NSPanel at statusBar+1 never takes focus. Pipes for text items: attributed title; for icon items: pipedIcon + rightPipe; for view items: drawPipes or PipesView.
 
 - 15.12.2026: frontmostApplication, runningApplications and the window list do not belong in an event tap's callback: ResolveWatch keeps the answer ready.
+
+## 23.12.2026 (v29: the hang window that opened by itself)
+
+- **A state file needs its writer's pid and an age.** "restarting" from 22.12 14:43 was shown at every start of 23.12: the reader
+  believed any state that was not "ok". Now `stale()` in hang_watch.py and `noteIsStale()` in app/HangNote.swift (same rule).
+- **Our own orphan killer stopped the restart.** RESTART quits Resolve; the Star quits this app with Resolve; hang_restart.py is then
+  an orphan (parent 1); it opens Resolve, the Star opens the app, and the app's `pkill -9 -P 1 -f Resources/scripts/` kills it.
+  A helper meant to outlive the app must be named as an exception (`orphans()`).
+- **A Resolve that does not answer may be working.** On 22.12 it was training a voice model; the restart ended the training.

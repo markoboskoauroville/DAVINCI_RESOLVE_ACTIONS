@@ -31,6 +31,9 @@ STALL_ONE = 180
 STALL_TWO = 600
 FROZEN = 90
 MAX_RESTARTS = 3
+# v29: seconds without a word from a restart before its note is old. The one real restart on disk (22.12.2026) spent 127 s
+# quitting Resolve; the longest that step may take is 233 s (save_and_quit), and every other step writes more often.
+STALE = 300
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 WATCH_CODE = r'''
@@ -57,8 +60,49 @@ def read_state():
         return {}
 
 
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def stale(d, now=None):
+    """v29 (Marko 23.12.2026: "It opens up just by itself ... Even if these things are not hung"): is this note older than
+    what it tells? "hung" lives as long as the router that wrote it; "restarting" as long as hang_restart.py, and never
+    longer than STALE without a word; a failed end ("final") outlives its writer, for STALE. app/HangNote.swift is the same."""
+    if d.get('state') not in ('hung', 'restarting'):
+        return False
+    old = (now or time.time()) - d.get('updated', 0) > STALE
+    if d.get('final') or not d.get('pid'):                       # no pid: written before v29
+        return old
+    if not alive(d['pid']):
+        return True
+    return old and d['state'] == 'restarting'
+
+
+def clear_stale(log):
+    d = read_state()
+    if stale(d):
+        write_state({'state': 'ok', 'since': time.time(), 'note': 'an old "%s" was cleared' % d['state']})
+        log('hang-watch: an old "%s" note was cleared (%s)' % (d['state'], d.get('step') or d.get('why')))
+
+
+def over(note):
+    """The hang is over. The note is read again first: a restart that began meanwhile keeps its own."""
+    d = read_state()
+    if d.get('state') == 'hung' and not d.get('final'):
+        write_state({'state': 'ok', 'note': note, 'since': time.time()})
+        return True
+    return False
+
+
 def write_state(d):
     d['updated'] = time.time()
+    d['pid'] = os.getpid()
     tmp = STATE + '.tmp'
     json.dump(d, open(tmp, 'w'), indent=1)
     os.replace(tmp, STATE)
@@ -88,6 +132,7 @@ def watch(R, log):
     project = None           # the project last seen open: the RESTART button opens it again
     while True:
         time.sleep(LOOK)
+        clear_stale(log)
         st = read_state()
         if st.get('state') == 'restarting':
             last, no_answer_since = None, None
@@ -99,6 +144,7 @@ def watch(R, log):
         if code != 200 or not ans.get('ok'):
             if R.state == 'gone':                                # Resolve is closed: nothing hangs
                 no_answer_since, last = None, None
+                over('Resolve is closed')
                 continue
             no_answer_since = no_answer_since or now
             if now - no_answer_since > FROZEN and st.get('state') != 'hung':
@@ -108,11 +154,12 @@ def watch(R, log):
         res = ans.get('result') or {}
         project = res.get('project') or project
         if st.get('state') == 'hung' and st.get('kind') == 'FROZEN':
-            write_state({'state': 'ok', 'note': 'Resolve answers again', 'since': now})
-            log('hang-watch: Resolve answers again')
+            if over('Resolve answers again'):
+                log('hang-watch: Resolve answers again')
         running = [j for j in res.get('jobs', []) if j.get('status') == 'Rendering']
         if not running:
             last, snap = None, None
+            over('no render is running')
             if st.get('state') == 'restarted' and now - st.get('since', now) > 30:
                 write_state({'state': 'ok', 'since': now})
             continue
@@ -121,8 +168,7 @@ def watch(R, log):
         sz = size(j)
         if not last or last['id'] != j['id'] or j.get('pct') != last['pct'] or sz != last['size']:
             last = {'id': j['id'], 'pct': j.get('pct'), 'size': sz, 'moved': now}
-            if st.get('state') not in ('ok', None, 'restarted'):
-                write_state({'state': 'ok', 'since': now})
+            over('the render moves again')
             continue
         limit = STALL_TWO if j.get('multipass') else STALL_ONE
         if now - last['moved'] > limit and st.get('state') != 'hung':

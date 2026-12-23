@@ -419,6 +419,7 @@ def main():
     # v21 (6.11.2026): the hang detector, through this router's own queue (hang_watch.py)
     sys.path.insert(0, HERE)
     import hang_watch
+    hang_watch.clear_stale(log)                                  # v29: a note from before this router is not today's
     threading.Thread(target=hang_watch.watch, args=(R, log), daemon=True).start()
 
     def leave(*_):

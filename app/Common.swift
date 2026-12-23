@@ -4,7 +4,7 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-let VERSION = 28
+let VERSION = 29
 let APP_NAME = "DaVinci Resolve Assistant"
 let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ACTIONS/releases/latest"
 let BUNDLE = "com.blackmagic-design.DaVinciResolve"
@@ -51,6 +51,17 @@ extension View {
             .accessibilityValue(value ?? "")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, action)
+    }
+}
+// the ✕ at the far upper-right corner of every window (Marko, 19.10.2026: "unify the position of the close button on every
+// application. It's far upper right corner"): the main window and the hang detector's panel use this one (v29)
+struct CloseX: View {
+    let help: String; let id: String; let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 15, weight: .medium)).foregroundColor(GREY)
+                .frame(width: 30, height: 30).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(help).accessibilityLabel("Close window").accessibilityIdentifier(id)
     }
 }
 struct Label10: View {
