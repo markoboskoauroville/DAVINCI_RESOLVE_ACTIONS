@@ -243,4 +243,6 @@ Tested 21.12.2026 on a copy of the timeline (API read of the clip names): G3 mod
 > "Let us fix our workflow for multicam. It is not working well for me: G1: switch to camera 1. G2: switch to camera 2. G3 is now the same, going to multicam mode. G4 and G5: G4 is switching the angle without cutting it if I park the head somewhere, then switch to angle 1 or angle 2. Please fix my workflow."
 
 Reading: G1 / G2 = cut to angle 1 / 2, G3 unchanged, G4 / G5 = switch to angle 1 / 2 without a cut.
-**Status:** v30 built by GitHub; not installed and not tried in Resolve (he is editing): scripts/multicam_keys_install.sh once Resolve is closed.
+> "the keyboard shortcuts for editing multicam should work on the fly ... like driving a live production switcher ... so I can edit on the fly and with 2x speed."
+
+**Status:** all five shortcuts proven in "test project", stopped and during playback (G1 G2 G4 G5 at 1x and 2x, G3 at 1x). v30 waits for GitHub's Mac runner; then install and one try through the G-keys.

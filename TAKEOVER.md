@@ -172,14 +172,14 @@ G815 Lights v41 posts `community.auroville.g815.multicam` {key} instead of openi
 Multicam Editing, G4/G5 = Next/Previous Angle without a cut. All through Resolve's menu bar (AXPress), no key bindings.
 
 ## 23.12.2026, v30: MULTICAM with fixed angles
-G1 = cut to camera 1, G2 = cut to camera 2, G3 = multicam mode (unchanged), G4 = the clip under the parked playhead to angle 1,
-G5 = to angle 2, no cut. Resolve's own actions editMulticamCutToAngle1/2 and editMulticamSwitchToAngle1/2 (ids read from his
-preset), shortcuts ⌘⌥⌃⇧ 6 7 8 9. One table: MULTICAM_KEYS in app/MultiCam.swift; tests/test_multicam_keys.py holds it and
-scripts/resolve_keys_add.py together. **Not yet tried in Resolve**: the shortcuts are written only with Resolve closed.
-With Resolve closed: `~/Developer/DAVINCI_RESOLVE_ACTIONS/scripts/multicam_keys_install.sh` (shortcuts + v30 together; v30
-without the shortcuts leaves G1 G2 G4 G5 dead). Then, on a COPY of a multicam timeline, read the clip names through the API:
-1. G2 in the middle of an angle 1 clip: two pieces, the right one angle 2. G1 further on: the right piece angle 1.
-2. G5, then G4 with the playhead parked: the angle changes, the number of clips does not.
-3. G4 on angle 1 again: nothing changes. G1 inside an angle 1 clip: wanted is NO cut; what Resolve does is not measured. If it
-   cuts, the app must first read the clip's angle.
-4. The same with the source viewer hidden (single viewer): Switch to Angle may need the multicam viewer (LESSONS.md).
+G1 = cut to camera 1, G2 = cut to camera 2, G3 = multicam mode (unchanged), G4 = the clip under the playhead to angle 1, G5 = to
+angle 2, no cut. Resolve's own actions, sent with the shortcuts ALREADY in his preset: editMulticamCutToAngle1/2 = ⌃⌥⌘ Num 1/2,
+editMulticamSwitchToAngle1/2 = Num 1/2. Table: MULTICAM_KEYS in app/MultiCam.swift; tests/test_multicam_keys.py.
+Measured in Resolve 21.2.2, project "test project" (a copy of BozicniKoncert, kept for tests; make a duplicate timeline, delete
+it after), the keys posted by a test script, not yet by the installed v30:
+- stopped and playing at 1x and 2x: right angle, playback goes on, the viewer changes, cuts stand 80 / 160 frames apart for
+  presses 3.2 s apart. G4 / G5 change the angle and add no cut.
+- G1 / G2 on the angle the clip already has: Resolve cuts anyway (same angle on both sides). Not prevented.
+- While playing, the scripting API answers only after stop, and finding a menu item takes 0.6 s: neither at a key press. The
+  "Multicam Editing" item is found when Resolve comes to the front and kept (reading it: about 0.02 s).
+- Not tried: single viewer mode, where a bare Num digit goes to the timecode box (LESSONS.md).
