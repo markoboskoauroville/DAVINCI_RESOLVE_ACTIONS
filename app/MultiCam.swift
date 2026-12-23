@@ -49,6 +49,12 @@ final class MultiCamModule: ObservableObject {
             guard let self = self, self.on, let k = n.userInfo?["key"] as? Int else { return }
             self.press(k)
         }
+        // Resolve comes to the front: the menu item is found now, not at the first press during playback
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self = self, self.on, let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  a.processIdentifier == resolveApp()?.processIdentifier else { return }
+            self.readMode()
+        }
     }
 
     func setOn(_ v: Bool) { on = v; if v { readMode() } }
@@ -131,10 +137,20 @@ final class MultiCamModule: ObservableObject {
         return here
     }
 
+    private static let lock = NSLock()
+    private static var kept: (pid: pid_t, path: [String], item: AXUIElement)?
+
     /// the tick in front of a menu item, nil when it cannot be read
     static func ticked(_ path: [String]) -> Bool? {
+        guard let pid = resolveApp()?.processIdentifier else { return nil }
+        // v30, measured 23.12.2026 while the timeline plays at 2x: finding the item takes 0.6 s (a cut 30 frames late), reading
+        // one already found 0.02 s. So it is found once per run of Resolve and kept.
+        lock.lock(); let held = kept; lock.unlock()
+        if let h = held, h.pid == pid, h.path == path, (attr(h.item, kAXTitleAttribute) as? String) == path.last {
+            return !((attr(h.item, "AXMenuItemMarkChar") as? String) ?? "").isEmpty
+        }
         guard let it = item(path) else { return nil }
-        let mark = attr(it, "AXMenuItemMarkChar") as? String
-        return !(mark ?? "").isEmpty
+        lock.lock(); kept = (pid, path, it); lock.unlock()
+        return !((attr(it, "AXMenuItemMarkChar") as? String) ?? "").isEmpty
     }
 }
