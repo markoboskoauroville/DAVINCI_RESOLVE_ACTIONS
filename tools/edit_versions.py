@@ -2,10 +2,11 @@
 """Edit versions in Resolve: EDIT V1, EDIT V2 ... (Marko, 22.12.2026: "We create edit version one, edit version two ... so there is no confusion").
 
   edit_versions.py snapshot OUT.json "<timeline>"     every item of one timeline to a file (read only)
-  edit_versions.py check VERSIONS.md [--bin "2 TIMELINES"] [--same "EDIT V1=SNAPSHOT.json"]
+  edit_versions.py check VERSIONS.md [--bin "2 TIMELINES"] [--same "EDIT V1=SNAPSHOT.json"] [--graphics "NAME BAR,SOURCE LINE"]
 
 check is GREEN when: the bin holds only timelines named EDIT V<n>, numbered 1..n without a hole; none has a disabled item or
-track; above V1 no two pictures lie over each other (copies); --same: that timeline equals the snapshot item by item;
+track; above V1 no two pictures lie over each other (copies; --graphics: tracks with these names are
+graphics, they may); --same: that timeline equals the snapshot item by item;
 VERSIONS.md has one line "EDIT V<n>" for each, and no more. Read only: it never opens or changes a timeline.
 """
 import json, re, sys
@@ -35,13 +36,13 @@ def folder(f, name):
         hit = folder(s, name)
         if hit: return hit
 
-def faults(d):
+def faults(d, graphics=()):      # graphics: numbers of the video tracks that may lie over others
     out = []
     for t in d["tracks"]:
         w = f"{t['kind']} {t['n']}"
         if not t["on"]: out.append(f"track {w} is off")
         out += [f"disabled on {w}: {i[0]}" for i in t["items"] if not i[4]]
-    up = [(i, t["n"]) for t in d["tracks"] if t["kind"] == "video" and t["n"] > 1 for i in t["items"] if i[4]]
+    up = [(i, t["n"]) for t in d["tracks"] if t["kind"] == "video" and t["n"] > 1 and t["n"] not in graphics for i in t["items"] if i[4]]
     for a in range(len(up)):
         for b in range(a + 1, len(up)):
             (x, m), (y, n) = up[a], up[b]
@@ -63,8 +64,9 @@ def main(a):
     nums = sorted(int(n[6:]) for n in seen if re.fullmatch(r"EDIT V\d+", n))
     if not nums or nums != list(range(1, len(nums) + 1)): bad.append(f"version numbers {nums}")
     for n in nums:
-        d = describe(ts[f"EDIT V{n}"])
-        bad += [f"EDIT V{n}: {x}" for x in faults(d)]
+        t = ts[f"EDIT V{n}"]; d = describe(t); names = opt("--graphics", "").split(",")
+        g = [k for k in range(2, t.GetTrackCount("video") + 1) if t.GetTrackName("video", k) in names]
+        bad += [f"EDIT V{n}: {x}" for x in faults(d, g)]
         print(f"EDIT V{n}: end {d['end']}, items " + ", ".join(f"{t['kind'][0].upper()}{t['n']}={len(t['items'])}" for t in d["tracks"]))
     if opt("--same"):
         name, f = opt("--same").split("=", 1)
