@@ -250,4 +250,5 @@ Reading: G1 / G2 = cut to angle 1 / 2, G3 unchanged, G4 / G5 = switch to angle 1
 ## 24.12.2026: the hang detector is removed (v31)
 > "I am getting non stop message. DaVinci Resolve not responding, although it is responding. So, please remove this checking of responding of DaVinci Resolve completely. I do not need it at all."
 
-**Status:** v31: the check, the message, the voice and the restart are deleted, not switched off.
+**Status:** v31: the check, the message, the voice and the restart are deleted, not switched off. Built and installed 24.12.2026 18:20;
+120 s with Resolve open: no hang line in the router log, no resolve-hang.json, the router answers.
