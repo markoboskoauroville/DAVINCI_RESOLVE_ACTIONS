@@ -49,7 +49,7 @@ def version():
 
 def get(path, data=None):
     try:
-        port = json.load(open(CONFIG + 'mantra-ports.json'))['resolve']
+        port = json.load(open(CONFIG + 'mantra-ports.json'))['resolve']['port']
     except Exception:                                            # noqa: BLE001
         port = 8940
     req = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path), headers={'Content-Type': 'application/json'},
