@@ -4,7 +4,7 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-let VERSION = 30
+let VERSION = 31
 let APP_NAME = "DaVinci Resolve Assistant"
 let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ACTIONS/releases/latest"
 let BUNDLE = "com.blackmagic-design.DaVinciResolve"
@@ -54,7 +54,7 @@ extension View {
     }
 }
 // the ✕ at the far upper-right corner of every window (Marko, 19.10.2026: "unify the position of the close button on every
-// application. It's far upper right corner"): the main window and the hang detector's panel use this one (v29)
+// application. It's far upper right corner"): the main window uses this one
 struct CloseX: View {
     let help: String; let id: String; let action: () -> Void
     var body: some View {

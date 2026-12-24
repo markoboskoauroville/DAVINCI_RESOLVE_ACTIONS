@@ -19,6 +19,8 @@
 // v26 (21.12.2026, Marko: "Rename DaVinci Resolve Actions to DaVinci Resolve Assistant. Add a new option and a new tab
 // called MultiCam"): the new name (bundle id, repository and ~/.config/resolve-actions.json keep the old one, so the
 // permissions and settings stay), and MULTICAM: the G815's G1-G5 cut and switch angles (MultiCam.swift).
+// v31 (24.12.2026, Marko: "please remove this checking of responding of DaVinci Resolve completely. I do not need it at
+// all"): nothing here watches whether Resolve answers, says so, or restarts it.
 import SwiftUI
 import AppKit
 
@@ -28,7 +30,6 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
     let importer = ImportModule()
     let actions = ActionsModule()
     let jkl = JKLModule()
-    let hang = HangModule()
     let multicam = MultiCamModule()
     @Published var on: [String: Bool] = [:]
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -46,7 +47,6 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
         }
         pages.onChange = { [weak self] in self?.paint() }
         display.onChange = { [weak self] in self?.paint() }
-        hang.onChange = { [weak self] in self?.paint() }
         ResolveWatch.shared.start()
         pages.setOn(on["pages"]!); display.on = on["display"]!; importer.setOn(on["import"]!); jkl.setOn(on["jkl"]!); multicam.setOn(on["multicam"]!)
         let nc = NSWorkspace.shared.notificationCenter
@@ -60,10 +60,8 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
             self?.pages.resolveLeft(); self?.paint()
             // v19 (Marko, 4.11.2026: "Make sure this app starts with DaVinci Resolve and also closes with DaVinci Resolve"):
             // Resolve gone, this app goes too; the star (v14, row `with`) opens it again with the next Resolve
-            // v21: not while the hang detector restarts Resolve (it opens it again and needs the router)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                self?.hang.read()
-                if self?.hang.restarting == true || resolveApp() != nil { return }
+                if resolveApp() != nil { return }
                 NSApp.terminate(nil)
             }
         }
@@ -91,13 +89,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
         if on["pages"]! { parts.append(PAGE_CODE[pages.current] ?? "---") }
         if on["display"]! { parts.append(display.mode) }
         if on["multicam"]! { parts.append("MC") }      // v26: the G-keys are MULTICAM
-        let word = parts.isEmpty ? "DR" : parts.joined(separator: " · ")
-        // v21: the hang detector's state in front of the word
-        switch hang.state {
-        case "hung": item.button?.title = "⚠ HUNG · " + word; item.isVisible = true
-        case "restarting": item.button?.title = "⟳ RESTART · " + word; item.isVisible = true
-        default: item.button?.title = word
-        }
+        item.button?.title = parts.isEmpty ? "DR" : parts.joined(separator: " · ")
         objectWillChange.send()
     }
 
@@ -205,7 +197,9 @@ struct SettingsView: View {
         VStack(spacing: 0) {
         // v3 (19.10.2026): ON / OFF first, above the scrolling modules; the ✕ at the far right closes the window only
         HStack(spacing: 4) {
-            Text("DAVINCI RESOLVE ASSISTANT").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(.white).padding(.trailing, 6)
+            Text("DAVINCI RESOLVE ASSISTANT").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(.white)
+            Text("v\(VERSION)").font(.system(size: 11, design: .monospaced)).foregroundColor(GREY).padding(.trailing, 6)     // v31: at the top
+                .onTapGesture { NSWorkspace.shared.open(URL(string: RELEASES)!) }.help("The newest version")
             Word(text: "ON", on: true) {}.help("DaVinci Resolve Assistant runs")
             Word(text: "OFF", on: false) { NSApp.terminate(nil) }.help("Stop every module and quit")
                 .axButton("Off", id: "off") { DispatchQueue.main.async { NSApp.terminate(nil) } }
@@ -364,8 +358,9 @@ struct SettingsView: View {
                         if !importer.said.isEmpty { Small(text: importer.said) }
                     }
                 }
+                Divider()
+                Small(text: "Removed on 24.12.2026 (v31): the check whether Resolve responds, with its message, voice and restart. Marko: \"Please remove this checking of responding of DaVinci Resolve completely. I do not need it at all.\"")
                 }
-                HStack { Spacer(); Text("v\(VERSION)").font(.system(size: 11, design: .monospaced)).foregroundColor(GREY).onTapGesture { NSWorkspace.shared.open(URL(string: RELEASES)!) } }
             }
             .padding(24)
         }

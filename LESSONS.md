@@ -47,7 +47,7 @@ steps.py keys its state on the run id the app writes, never on module state alon
 - The Star alone did not close a companion when Resolve quit; the app closing itself on Resolve's terminate is the sure way.
 - Resolve's Shift+9 did nothing from a scripted key; the gear at the bottom right opens Project Settings reliably.
 
-## 6.11.2026 (v21-v23: hang detector, save-and-quit)
+## 6.11.2026 (v21-v23: hang detector, save-and-quit; the detector was REMOVED in v31, 24.12.2026)
 
 - **Cmd+S / Cmd+Q through Macro Recorder did not close DaVinci** after finished renders; `macro ax-quit` did, every time. The hang path keeps Cmd+S, Cmd+Q first (31.57), then ax-quit, SIGTERM, SIGKILL; check which one worked in the log.
 - **Half-written files of a hung render are deleted, not moved to the Trash** (v23).
@@ -67,3 +67,10 @@ Poll the mouse (macOS draws a status item once per display, only one copy owns t
   an orphan (parent 1); it opens Resolve, the Star opens the app, and the app's `pkill -9 -P 1 -f Resources/scripts/` kills it.
   A helper meant to outlive the app must be named as an exception (`orphans()`).
 - **A Resolve that does not answer may be working.** On 22.12 it was training a voice model; the restart ended the training.
+
+## 24.12.2026 (v31: the hang detector removed)
+
+- **"Resolve does not answer the scripting API" is not "Resolve hangs".** It is silent while it plays, renders, trains or loads, so
+  the detector called a working Resolve hung, again and again. Marko had it removed: "please remove this checking of responding of DaVinci Resolve completely. I do not need it at all."
+- **Another repository may import a script from here.** claude-code/tools/resolve_guard.py imported hang_restart.save_and_quit; grep
+  ~/Developer before deleting a script.

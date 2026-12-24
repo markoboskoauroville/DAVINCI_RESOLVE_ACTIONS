@@ -64,8 +64,6 @@ final class PagesModule: ObservableObject {
     init() {
         // a helper left from an app that was killed while it waited inside Resolve's API (it holds Python's lock there,
         // so neither its own checks nor SIGTERM can end it): its parent is launchd now (22.10.2026)
-        // v29: never hang_restart.py. It outlives the app on purpose (the Star quits the app together with Resolve), and
-        // killing it here left the restart of 22.12.2026 half done, its note "restarting" for ever
         let k = Process(), out = Pipe()
         k.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep"); k.arguments = ["-P", "1", "-fl", "scripts/"]; k.standardOutput = out
         if (try? k.run()) != nil {

@@ -89,19 +89,14 @@ under one umbrella application."*
 `/Applications/DaVinci Resolve Actions (Mantra).app`, signed "Mantra Apps", built by `./build.sh`; the star opens it. While Resolve runs, one word sits in the menu bar, **`EDT · HD`** (the page and the resolution); its menu
 reaches the pages, the HD/UHD switch, every action and the settings window.
 
-## HANG DETECTOR (v21, 6.11.2026)
+## The hang detector is GONE (v21 to v30; removed in v31, 24.12.2026)
 
-Marko: *"It's going to just warn you if DaVinci hangs. If it hangs, we need to restart it and start the job again"* and
-*"give me the voice, and also show a message on screen that this DaVinci stopped responding"*.
-
-Inside the router (`scripts/hang_watch.py`), every 5 sec through the router's own queue: a render whose percent and
-output file stand still for 3 min (one pass) or 10 min (multi-pass: the second pass may sit still for minutes), or a
-Resolve that does not answer for 90 sec, is HUNG. Then the voice says it once and a panel on the screen with the mouse
-says **This DaVinci stopped responding** (the menu-bar word starts with ⚠ HUNG). A hung render is restarted by itself
-(`scripts/hang_restart.py`): Cmd+S, Cmd+Q through Macro Recorder (ax-quit, SIGTERM, SIGKILL only if ignored; MANTRA 31.57), opened again, the project loaded, the half-written file
-to the Trash, every unfinished job queued again with captions burned in whenever the timeline has captions, started;
-at most 3 times for the same job. A frozen Resolve with no render running is only warned about: **RESTART DAVINCI**
-in the panel is his. State: `~/.config/resolve-hang.json`. Built by GitHub Actions (`.github/workflows/build.yml`).
+Marko, 24.12.2026: *"I am getting non stop message. DaVinci Resolve not responding, although it is responding. So, please
+remove this checking of responding of DaVinci Resolve completely. I do not need it at all."* Nothing in this app or its
+router checks whether Resolve answers in order to tell him, speak or restart it. Do not build it again. The router still
+answers "busy" to a caller when Resolve does not answer that caller (its own queue, silent). tests/test_no_hang_detector.py
+keeps it out (`--installed`, `--live 120`). `orphans()` lives in app/Orphans.swift; `save_and_quit` moved to
+claude-code/tools/resolve_guard.py (the memory guard, its only user). Built by GitHub Actions (`.github/workflows/build.yml`).
 
 ## ON / OFF and the ✕ (v3, 19.10.2026)
 
@@ -183,3 +178,6 @@ it after), the keys posted by a test script; v30 installed the same day, its G-k
 - While playing, the scripting API answers only after stop, and finding a menu item takes 0.6 s: neither at a key press. The
   "Multicam Editing" item is found when Resolve comes to the front and kept (reading it: about 0.02 s).
 - Not tried: single viewer mode, where a bare Num digit goes to the timecode box (LESSONS.md).
+
+## 24.12.2026, v31: no hang detector
+Removed, see "The hang detector is GONE" above. The version moved from the bottom of the window to its first row.

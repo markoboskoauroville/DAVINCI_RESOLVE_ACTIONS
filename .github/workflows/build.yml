@@ -21,11 +21,12 @@ jobs:
           mkdir -p build
           swiftc -O -swift-version 5 -parse-as-library app/TapGuard.swift tests/TapGuardTests.swift -o build/tap_tests
           build/tap_tests
-      - name: Hang note tests
+      - name: Orphan helper tests
         run: |
-          swiftc -O -swift-version 5 -parse-as-library app/HangNote.swift tests/HangNoteTests.swift -o build/hang_tests
-          build/hang_tests
-          python3 tests/test_hang.py
+          swiftc -O -swift-version 5 -parse-as-library app/Orphans.swift tests/OrphansTests.swift -o build/orphan_tests
+          build/orphan_tests
+      - name: No hang detector (v31)
+        run: python3 tests/test_no_hang_detector.py
       - name: Multicam key table
         run: python3 tests/test_multicam_keys.py
       - name: Build

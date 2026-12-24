@@ -246,3 +246,8 @@ Reading: G1 / G2 = cut to angle 1 / 2, G3 unchanged, G4 / G5 = switch to angle 1
 > "the keyboard shortcuts for editing multicam should work on the fly ... like driving a live production switcher ... so I can edit on the fly and with 2x speed."
 
 **Status:** v30 built and installed 23.12.2026. All five shortcuts proven in "test project", stopped and during playback (G1 G2 G4 G5 at 1x and 2x, G3 at 1x), from a test script; the G-keys through v30 are for him to try.
+
+## 24.12.2026: the hang detector is removed (v31)
+> "I am getting non stop message. DaVinci Resolve not responding, although it is responding. So, please remove this checking of responding of DaVinci Resolve completely. I do not need it at all."
+
+**Status:** v31: the check, the message, the voice and the restart are deleted, not switched off.
