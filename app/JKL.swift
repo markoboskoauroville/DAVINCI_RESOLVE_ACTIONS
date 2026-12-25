@@ -11,6 +11,7 @@ import AppKit
 
 let JKL_CODES: [Int64: String] = [38: "J", 40: "K", 37: "L"]
 let FOCUS_BACK = 1.5
+let FOCUS_BACK_QUIET = 0.35       // the module is off: no tap brings another key back to his app, so the lend is short
 
 // SkyLight and HIServices, found at run time: if they are missing the lend falls back to a plain activate()
 private let SKY = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
@@ -130,8 +131,39 @@ final class JKLModule: ObservableObject {
             for e in keys { e.postToPid(resolve.processIdentifier) }      // under the lock: the next key comes after these
             self.queue = []; self.ready = true
             self.lock.unlock()
-            self.said = "Resolve: " + keys.filter { $0.type == .keyDown }.compactMap { JKL_CODES[$0.getIntegerValueField(.keyboardEventKeycode)] }.joined(separator: " ")
+            if !keys.isEmpty { self.said = "Resolve: " + keys.filter { $0.type == .keyDown }.compactMap { JKL_CODES[$0.getIntegerValueField(.keyboardEventKeycode)] }.joined(separator: " ") }
         }
+    }
+    /// J, K or L from a controller (knob 16 of the E16), pressed and let go. Resolve in front: straight to it; else the focus is
+    /// lent as for the keyboard, and stays lent between the keys of one turn. Never on the main thread. "" when sent.
+    func send(_ name: String) -> String {
+        guard let code = JKL_CODES.first(where: { $0.value == name })?.key, let resolve = resolveApp() else { return "DaVinci Resolve is not running" }
+        let front = resolveFront()
+        lock.lock()
+        if !lent && !front {
+            lent = true; turn += 1; ready = false; queue = []; down = []
+            let mine = turn
+            DispatchQueue.main.async { self.lend(mine) }
+        }
+        let borrowed = lent
+        lock.unlock()
+        if borrowed {
+            DispatchQueue.main.async { self.schedule() }
+            let until = Date().addingTimeInterval(0.5)
+            while true {
+                lock.lock(); let ok = ready, still = lent; lock.unlock()
+                if ok { break }
+                guard still, Date() < until else { return "Resolve did not get the focus" }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+        for isDown in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: isDown) else { return "could not make the key" }
+            e.flags = []
+            e.postToPid(resolve.processIdentifier)
+            if isDown { Thread.sleep(forTimeInterval: 0.03) }
+        }
+        return ""
     }
     // FOCUS_BACK seconds after the last J K L, with none held, his app gets the focus back
     func schedule() {
@@ -141,7 +173,7 @@ final class JKLModule: ObservableObject {
             self.lock.lock(); let none = self.down.isEmpty; self.lock.unlock()
             if none { self.endLend(giveBack: true) } else { self.schedule() }
         }
-        back = w; DispatchQueue.main.asyncAfter(deadline: .now() + FOCUS_BACK, execute: w)
+        back = w; DispatchQueue.main.asyncAfter(deadline: .now() + (on ? FOCUS_BACK : FOCUS_BACK_QUIET), execute: w)
     }
     func endLend(giveBack: Bool) {
         back?.cancel(); back = nil

@@ -1,6 +1,6 @@
 // E16Clip.swift: the OXI E16 sets clip levels in Resolve. Marko, 25.12.2026: "if I want to adjust the clip level on track 1,
 // I am turning the knob 1 ... I'm not selecting clips, I'm not selecting track, nothing." Sixteen knobs = audio tracks 1 to 16, down the columns (the
-// table: E16Knobs.swift). Knob 16 is the playback instead: a press = play / stop, a turn moves the playhead (E16Transport).
+// table: E16Knobs.swift). Knob 16 is the playback instead: a turn left = J, a press = K, a turn right = L (E16Transport, JKL.swift).
 // Knob 15 is the page navigator: a press = Edit / Fairlight, a turn = the next or the previous page (E16PageKnob, Pages.swift).
 //
 // While the E16 switch is ON this app holds the E16 (E16Kit.swift, one owner at a time): Remote Mode, relative turns, 0.1 dB a
@@ -55,12 +55,13 @@ final class E16Sources {
 final class E16Clip: ObservableObject {
     @Published private(set) var on = false
     @Published private(set) var found = false              // the E16 is on this Mac and answered ENTER
-    @Published private(set) var playback: E16State?          // knob 16: what the row beside the switch shows
+    @Published private(set) var playback: E16Transport?          // knob 16: what the row beside the switch shows
     @Published private(set) var readout: E16Readout?         // the timecode beside it, as on the E16's screen
     @Published private(set) var page: E16State?              // knob 15: the page, as on its ring
     private weak var pages: PagesModule?
     private var pageWatch: AnyCancellable?
     private var pageSteps: [Int] = [], pageFrom = 0.0, pageNow: DispatchWorkItem?      // main thread: one turn of knob 15, for one OpenPage
+    private var playSteps: [String] = [], playFrom = 0.0, playLog: DispatchWorkItem?      // main thread: one turn of knob 16, for the log
     private let hub = E16Hub.shared
     private var watch: AnyCancellable?
     private var sources: E16Sources?
@@ -186,8 +187,16 @@ final class E16Clip: ObservableObject {
         lock.lock()
         guard live, step != 0, gate.accepts(source, cc, at: CACurrentMediaTime()) else { lock.unlock(); return }
         if Int(cc) == E16_PAGE_KNOB { lock.unlock(); DispatchQueue.main.async { self.pageTurned(step) }; return }
-        let kept = e16SetsLevel(control: Int(cc) - 1) ? knobs.turn(track: e16Track(control: Int(cc) - 1), step) : transport.turn(step)
-        if kept, turnedAt == nil, e16SetsLevel(control: Int(cc) - 1) { turnedAt = CACurrentMediaTime() }
+        if Int(cc) == E16_PLAY_KNOB {
+            let t = CACurrentMediaTime(), key = transport.turn(step, at: t)
+            if key != nil { timecode.follow(transport, at: t) }
+            lock.unlock()
+            if let key { paint(); send(key) }
+            DispatchQueue.main.async { self.playTurned(step, key, at: t) }
+            return
+        }
+        let kept = knobs.turn(track: e16Track(control: Int(cc) - 1), step)
+        if kept, turnedAt == nil { turnedAt = CACurrentMediaTime() }
         lock.signal(); lock.unlock()
         if kept { paint() }
     }
@@ -206,24 +215,39 @@ final class E16Clip: ObservableObject {
         if kept { paint() }
     }
 
-    /// Knob 16: play / stop is Resolve's own key, the space bar (the scripting API has neither); it works on every page, also
-    /// while the API is silent, and Resolve gets the focus lent when another app is in front (MultiCam.swift, JKL.swift).
+    /// Knob 16 = J K L, Resolve's own transport keys (the scripting API has none); they work on every page, also while the API is
+    /// silent, and Resolve gets the focus lent when another app is in front (JKL.swift). A press is K: always a stop.
     private func playPressed(_ source: MIDIEndpointRef, _ note: UInt8) {
         let now = CACurrentMediaTime()
         lock.lock()
         guard live, gate.accepts(source, note + 1, at: now) else { lock.unlock(); return }
+        let key = transport.press(at: now)
+        timecode.follow(transport, at: now)
         lock.unlock()
+        paint(); send(key)
+        log("E16: knob \(note + 1) pressed: \(key.rawValue)")
+    }
+    private func send(_ key: E16Key) {
         keys.async { [self] in
-            let no = MultiCamModule.send(CGKeyCode(KEYS["space"]!), [])
-            guard no.isEmpty else { log("E16: knob \(note + 1) pressed: \(no)"); return }
-            lock.lock()
-            let t = CACurrentMediaTime()
-            transport.press(at: t); let s = transport.state
-            timecode.plays(s == .play, at: t)
-            lock.unlock()
-            log("E16: knob \(note + 1) pressed, space bar sent: \(s?.rawValue ?? "?")")
+            let no = JKLModule.shared.send(key.rawValue)
+            guard !no.isEmpty else { return }
+            log("E16: \(key.rawValue) not sent: \(no)")
+            lock.lock(); transport = E16Transport(); lock.unlock()      // what the ring said is not true; Resolve's next answer tells
             paint()
         }
+    }
+    /// one line in the log for each turn: every message with its time, and the keys. It measures the detent (E16_KEY_GAP).
+    private func playTurned(_ step: Int, _ key: E16Key?, at t: Double) {
+        if playSteps.isEmpty { playFrom = t }
+        playSteps.append(String(format: "%+d@%.0f", step, (t - playFrom) * 1000) + (key.map { "=" + $0.rawValue } ?? ""))
+        playLog?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            log("E16: knob \(E16_PLAY_KNOB) turned, \(self.playSteps.count) messages (step@ms=key): " + self.playSteps.joined(separator: " "))
+            self.playSteps = []
+        }
+        playLog = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
 
     /// Knob 15, on the main thread, where Pages.swift lives. The page is opened 0.12 s after the last message: a quick turn over
@@ -275,9 +299,9 @@ final class E16Clip: ObservableObject {
     private func paint() {
         lock.lock()
         let shown = (0..<16).map { knobs.shown(e16Track(control: $0)) }
-        let play = live ? transport.state : nil, at = E16_PLAY_KNOB - 1
+        let play = live && transport.state != nil ? transport : nil, at = E16_PLAY_KNOB - 1
         var cells = shown.map { $0.map(e16Cell) ?? "" }
-        cells[at] = play?.rawValue ?? ""
+        cells[at] = play?.word ?? ""
         let page = live ? pageKnob.state : nil, pageAt = E16_PAGE_KNOB - 1
         cells[pageAt] = page?.rawValue ?? ""
         let clock = timecode.readout(at: CACurrentMediaTime()), title = clock.title
@@ -293,7 +317,7 @@ final class E16Clip: ObservableObject {
             }
         }
         lock.unlock()
-        DispatchQueue.main.async { if self.playback != play { self.playback = play }; if self.page != page { self.page = page } }
+        DispatchQueue.main.async { if self.playback?.word != play?.word { self.playback = play }; if self.page != page { self.page = page } }
         let k = E16Light.shared.ledLevel
         func c(_ v: Double) -> Int { k <= 0 ? 0 : max(v > 0 ? 1 : 0, Int((v * k).rounded())) }
         var all = shown.map { dB -> Ring in
@@ -301,7 +325,7 @@ final class E16Clip: ObservableObject {
             let amount = max(0.04, min(1, (dB + 60) / 72))
             return dB > 0.001 ? Ring(r: c(127), g: c(70), b: 0, amount: amount) : Ring(r: 0, g: c(127), b: c(40), amount: amount)
         }
-        all[at] = play.map { e16Ring($0, led: k) } ?? Ring(r: 0, g: 0, b: 0, amount: 0)
+        all[at] = play?.ring(led: k) ?? Ring(r: 0, g: 0, b: 0, amount: 0)
         all[pageAt] = page.map { e16Ring($0, led: k) } ?? Ring(r: 0, g: 0, b: 0, amount: 0)
         rings.update(all)
     }
@@ -313,24 +337,22 @@ final class E16Clip: ObservableObject {
         var answers = false                                 // steps go only to a Resolve that answered the call before
         var unknown = 0                                     // the call whose end is not known
         var last = 0.0, lastTurn = 0.0                      // the last call, the last one with steps
-        var scrolls = 0, frames = 0, slowest = 0.0, off = 0, scrolledAt = 0.0        // one line in the log for a scroll
         while true {
             lock.lock()
             // a turn goes out at once, but never two turns within 0.1 s; without a turn the ring looks five times a second, ten
             // times while it plays (the timecode)
             while run == r {
-                let now = CACurrentMediaTime(), due = !answers ? last + 0.3 : transport.scrolls ? last + 0.05 : knobs.turned ? lastTurn + 0.1 : last + (transport.state == .play ? 0.1 : 0.2)
+                let now = CACurrentMediaTime(), due = !answers ? last + 0.3 : knobs.turned ? lastTurn + 0.1 : last + (transport.step > 0 ? 0.1 : 0.2)
                 if now >= due { break }
                 lock.wait(until: Date().addingTimeInterval(due - now))
             }
             guard run == r else { lock.unlock(); return }
             let sent = answers && unknown == 0 ? knobs.take() : ""
-            let scroll = answers && unknown == 0 ? transport.take() : 0        // its end unknown: gone, a second jump would be worse
             lock.unlock()
 
             last = CACurrentMediaTime(); seq += 1
             if !sent.isEmpty { lastTurn = last }
-            let (code, body) = call([sent, "\(seq)", "\(unknown)", "\(scroll)"])
+            let (code, body) = call([sent, "\(seq)", "\(unknown)"])
 
             lock.lock()
             guard run == r else { lock.unlock(); return }
@@ -338,20 +360,14 @@ final class E16Clip: ObservableObject {
                 if unknown != 0 { knobs.giveBack(landed: res["landed"] as? [Int] ?? []); unknown = 0 }
                 _ = knobs.answer(timeline: res["tl"] as? String, levels: (res["levels"] as? [Any] ?? []).map { ($0 as? NSNumber)?.doubleValue })
                 if let f = res["frame"] as? Int {
-                    transport.look(frame: f, at: CACurrentMediaTime(), moved: scroll != 0)
+                    transport.look(frame: f, at: CACurrentMediaTime())
                     timecode.answer(frame: f, rate: (res["rate"] as? NSNumber)?.doubleValue ?? 25, drop: res["drop"] as? Bool ?? false,
                                     end: (res["end"] as? NSNumber)?.intValue ?? 0, at: CACurrentMediaTime())
-                    timecode.plays(transport.state == .play, at: CACurrentMediaTime())
+                    timecode.follow(transport, at: CACurrentMediaTime())
                 } else { timecode = E16Timecode() }         // no timeline is open
                 if !sent.isEmpty, let t = turnedAt {
                     if logs { log(String(format: "E16: turn to level %.0f ms", (CACurrentMediaTime() - t) * 1000)) }
                     turnedAt = knobs.turned ? CACurrentMediaTime() : nil
-                }
-                if let s = res["scroll"] as? [NSNumber], s.count == 2 {
-                    scrolls += 1; frames += scroll; slowest = max(slowest, s[0].doubleValue); off = max(off, abs(s[1].intValue)); scrolledAt = last
-                } else if scrolls > 0, last - scrolledAt > 1 {
-                    log("E16: scrolled \(frames) frames in \(scrolls) sets, slowest \(slowest) ms, at most \(off) frames off")
-                    scrolls = 0; frames = 0; slowest = 0; off = 0
                 }
                 if let no = res["refused"] as? [Int], !no.isEmpty { log("E16: Resolve refused the level on track \(no)") }
                 if !answers { log("E16: Resolve answers" + (knobs.turned ? ", steps kept" : "")) }
@@ -363,7 +379,7 @@ final class E16Clip: ObservableObject {
                 else if !sent.isEmpty { unknown = seq }
                 if code == 504 || (code == 503 && body["state"] as? String == "busy") {
                     transport.noAnswer()
-                    timecode.plays(transport.state == .play, at: timecode.at)     // silent since the last answer
+                    timecode.follow(transport, at: timecode.at)     // silent since the last answer
                 }
                 if body["state"] as? String == "gone" { knobs = E16Knobs(); transport = E16Transport(); timecode = E16Timecode(); unknown = 0 }
             }
@@ -406,8 +422,8 @@ struct E16Switch: View {
         HStack(spacing: 4) {
             Text("E16").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(e16.on ? GREEN : .white)
             if e16.on && !e16.found { Text("NOT FOUND").font(.system(size: 9, weight: .bold)).foregroundColor(AMBER) }
-            if e16.on, e16.found, let s = e16.playback {        // knob 16, in the colour of its ring
-                Text(s.rawValue).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(s))
+            if e16.on, e16.found, let p = e16.playback, let s = p.state {        // knob 16, in the colour of its ring
+                Text(p.word).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(s))
             }
             if e16.on, e16.found, let p = e16.page {            // knob 15, in the colour of its ring
                 Text(p.rawValue).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(p))
@@ -423,7 +439,7 @@ struct E16Switch: View {
         .onTapGesture { e16.flip() }
         .overlay(RightClick { panel = true })
         .popover(isPresented: $panel, arrowEdge: .bottom) { E16LightPanel() }
-        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 15: press = Edit / Fairlight, turn = the next page. Knob 16: press = play / stop, turn = scroll. Click: off. Right click: the E16's lights."
+        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 15: press = Edit / Fairlight, turn = the next page. Knob 16: turn left = J, press = K, turn right = L. Click: off. Right click: the E16's lights."
                      : "Click: the E16 works here, each knob sets the level of the clip under the playhead on its audio track. Right click: the E16's lights.")
         .axButton("E16", id: "e16", value: e16.on ? "on" : "off") { e16.flip() }
     }

@@ -60,7 +60,7 @@ check(p.answer(timeline: "B", levels: [-1, -1, -1]) && !p.turned, "a kept press 
 check((0..<16).allSatisfy { e16Resets(control: $0) == !E16_NO_RESET.contains($0 + 1) }, "the table is used")
 check(!e16Resets(control: 15, without: [15, 16]) && !e16Resets(control: 14, without: [15, 16]) && e16Resets(control: 13, without: [15, 16]), "15 and 16 left out")
 
-// KNOB 16 = playback: its state, its colour on the wire, its scroll. No level, no reset.
+// KNOB 16 = playback: its state and its colour on the wire. No level, no reset.
 check(E16_PLAY_KNOB == 16 && !e16Resets(control: 15) && e16Resets(control: 0), "knob 16 leaves the reset")
 check((0..<16).filter { e16SetsLevel(control: $0) } == Array(0..<14), "knobs 15 and 16 set no level")
 
@@ -72,46 +72,69 @@ check(Set(E16State.allCases.map { E16_COLOURS[$0] ?? 0 }).count == E16State.allC
 check(E16State.allCases.allSatisfy { $0.rawValue.count <= 4 }, "4 characters on the E16's screen")
 check(E16Message.wire(e16Ring(.play, led: 0)).prefix(3) == [0, 0, 0], "lights off: dark")
 
+// KNOB 16 = J K L (Marko, 25.12.2026: "Backwards is pressing J multiple times. Pressing on the knob is a K, and L forward is
+// turning clockwise"): the events of the knob in, the keys for Resolve out
 var t = E16Transport()
-check(t.state == nil, "nothing known before Resolve answers")
+var sentKeys: [String] = []
+func turn16(_ step: Int, _ at: Double) { if let k = t.turn(step, at: at) { sentKeys.append(k.rawValue) } }
+func press16(_ at: Double) { sentKeys.append(t.press(at: at).rawValue) }
+func keysOf(_ what: () -> Void) -> [String] { sentKeys = []; what(); return sentKeys }
+check(t.state == nil && t.word == "", "nothing known before Resolve answers")
+for n in 1...5 {
+    let t0 = Double(n) * 100
+    check(keysOf { for i in 0..<n { turn16(-1, t0 + Double(i) * 0.25) } } == Array(repeating: "J", count: n), "\(n) steps left = \(n) J")
+    check(t.state == .reverse && t.step == n, "the ring: reverse, step \(n)")
+    check(keysOf { press16(t0 + 50) } == ["K"] && t.state == .stop && t.step == 0, "a press = one K, a stop")
+    check(keysOf { for i in 0..<n { turn16(1, t0 + 60 + Double(i) * 0.25) } } == Array(repeating: "L", count: n), "\(n) steps right = \(n) L")
+    check(t.state == .play && t.step == n, "the ring: forward, step \(n)")
+    press16(t0 + 90)
+}
+check(keysOf { press16(700); press16(700.05); press16(701) } == ["K", "K", "K"] && t.state == .stop, "a press is always K: it never starts to play")
+check(keysOf { turn16(8, 710) } == ["L"] && keysOf { turn16(-8, 711) } == ["J"], "the size of a message is the E16's acceleration: one key")
+check(t.state == .reverse && t.step == 1, "the other direction begins at step 1")
+press16(719)
+check(keysOf { for i in 0..<30 { turn16(3, 720 + Double(i) * 0.033) } }.count == 5, "a fast turn, 30 messages in a second: 5 L, not 30")
+check(keysOf { press16(721.0); turn16(1, 721.05); turn16(-1, 721.15) } == ["K"] && t.state == .stop, "the knob moves a little under the press: the stop stays")
+check(keysOf { turn16(0, 730) } == [], "no step, no key")
+check(keysOf { for i in 0..<9 { turn16(1, 740 + Double(i)) } }.count == 9 && t.step == E16_SPEEDS, "the ring is full at the last step")
+
+// the ring and the words
+func ring16(_ keys: [Int]) -> (Ring, String) {
+    t = E16Transport(); _ = t.press(at: 1)
+    for (i, k) in keys.enumerated() { _ = t.turn(k, at: 2 + Double(i)) }
+    return (t.ring(led: 1)!, t.word)
+}
+check(E16Message.wire(ring16([]).0) == wire(.stop) && ring16([]).1 == "STOP", "stop: the whole ring, red")
+check(ring16([1]).1 == "PLAY" && ring16([1, 1]).1 == "L 2" && ring16([-1]).1 == "J 1" && ring16([-1, -1, -1]).1 == "J 3", "the words")
+check(ring16([1]).0.amount < ring16([1, 1]).0.amount && ring16([-1]).0.amount == ring16([1]).0.amount, "more keys, more ring")
+check(Array(E16Message.wire(ring16([-1]).0).prefix(3)) == Array(wire(.reverse).prefix(3)) && wire(.reverse) != wire(.play), "reverse has its own colour")
+check(E16Transport().ring(led: 1) == nil, "not known: dark")
+
+// what Resolve says corrects it
+t = E16Transport()
 t.look(frame: 100, at: 1.0); t.look(frame: 100, at: 1.2)
 check(t.state == .stop, "the playhead stands")
-t.press(at: 2.0)
-check(t.state == .play, "a press: play at once")
-t.look(frame: 100, at: 2.1)
+_ = t.turn(1, at: 2.0); t.look(frame: 100, at: 2.1)
 check(t.state == .play, "Resolve has not started yet: no flicker")
 t.look(frame: 110, at: 2.6); t.look(frame: 115, at: 2.8); t.look(frame: 120, at: 3.0)
-check(t.state == .play, "it plays")
-t.press(at: 3.1)
-check(t.state == .stop, "a press while it plays: stop")
-t.look(frame: 122, at: 3.7); t.look(frame: 122, at: 3.9)
+check(t.state == .play && t.step == 1, "it plays")
+_ = t.press(at: 3.1); t.look(frame: 122, at: 3.7); t.look(frame: 122, at: 3.9)
 check(t.state == .stop, "it stands")
 t.look(frame: 127, at: 4.1); t.look(frame: 132, at: 4.3)
-check(t.state == .play, "played with his space bar on Fairlight")
-t.look(frame: 132, at: 4.5)
-check(t.state == .stop, "stopped with his space bar")
-t.look(frame: 900, at: 4.7); t.look(frame: 900, at: 4.9)
+check(t.state == .play && t.step == 1, "played with his space bar on Fairlight")
+t.look(frame: 125, at: 4.5); t.look(frame: 118, at: 4.7)
+check(t.state == .reverse && t.step == 1, "backwards with his own J")
+t.look(frame: 118, at: 4.9)
+check(t.state == .stop && t.step == 0, "stopped by hand")
+t.look(frame: 900, at: 5.1); t.look(frame: 900, at: 5.3)
 check(t.state == .stop, "one jump is not playing")
 t.noAnswer()
-check(t.state == .play, "Resolve goes silent without a press: it plays on Edit, Cut or Color")
-t.press(at: 6.0); t.noAnswer()
-check(t.state == .stop, "stopped by the knob on Edit, Resolve still silent: the press counts")
-t.look(frame: 1200, at: 8.0)
-check(t.state == .stop, "the first look after a silence compares with nothing")
-t.look(frame: 1200, at: 8.2)
-
-// a slow turn: a frame a step; a fast one goes further, the same both ways
-check([1, 2, 4, 8, -1, -2, -8].map(e16Frames) == [1, 4, 16, 64, -1, -4, -64], "frames for a turn")
-check(t.turn(1) && t.turn(4) && t.turn(-1) && t.scrolls, "turns add up")
-check(t.take() == 16 && !t.scrolls && t.take() == 0, "they go out once")
-_ = t.turn(2)
-t.look(frame: 1216, at: 8.4, moved: true); t.look(frame: 1220, at: 8.6, moved: true)
-check(t.state == .stop, "his own scroll is not playing")
-check(t.take() == 4, "a turn during the call is kept")
-t.press(at: 9); t.noAnswer()
-check(!t.turn(3) && !t.scrolls, "playing on Edit: Resolve cannot scroll, nothing is kept for later")
-t.press(at: 10)
-check(t.turn(3) && t.scrolls, "stopped, Resolve not back yet: the turn waits")
+check(t.state == .play, "Resolve goes silent without a key: it plays on Edit, Cut or Color")
+_ = t.press(at: 6.0); t.noAnswer()
+check(t.state == .stop, "K on Edit, Resolve still silent: the key counts")
+t.look(frame: 1200, at: 8.0); t.look(frame: 1200, at: 8.2)
+_ = t.turn(-1, at: 9.0); _ = t.turn(-1, at: 9.3); t.look(frame: 1200, at: 9.4); t.noAnswer()
+check(t.state == .reverse && t.step == 2, "backwards on Edit: silence does not make it forward")
 
 // KNOB 15 = the page navigator, against a made-up Resolve: the page it is on, and every OpenPage it gets
 final class FakeResolve {
@@ -201,6 +224,20 @@ tc.answer(frame: 95000, rate: 25, drop: false, end: 90500, at: 70); tc.plays(fal
 check(tc.text(at: 71) == "01:03:20:00", "parked behind the end")
 check(e16Timecode(1800, rate: 29.97, drop: true) == "00:01:00;02" && e16Timecode(17982, rate: 29.97, drop: true) == "00:10:00;00", "drop frame")
 check(e16Timecode(86400, rate: 23.976, drop: false) == "01:00:00:00", "23.976")
+
+// J and faster L on a silent page: the speed is not known, so nothing is counted; it stands, marked, until Resolve answers
+var sh = E16Timecode(), sp = E16Transport()
+sh.answer(frame: 90000, rate: 25, drop: false, end: 90500, at: 10)
+_ = sp.turn(-1, at: 10); sh.follow(sp, at: 10)
+check(sh.readout(at: 15) == E16Readout(text: "01:00:00:00", counted: true), "J: the last known place, marked")
+_ = sp.press(at: 16); sh.follow(sp, at: 16)
+check(sh.readout(at: 17).counted, "K after it: still marked")
+sh.answer(frame: 89900, rate: 25, drop: false, end: 90500, at: 18); sh.follow(sp, at: 18)
+check(sh.readout(at: 19) == E16Readout(text: "00:59:56:00", counted: false), "Resolve is back: read")
+_ = sp.turn(1, at: 20); sh.follow(sp, at: 20)
+check(sh.text(at: 22) == "00:59:58:00", "one L = play: counted as before")
+_ = sp.turn(1, at: 22); sh.follow(sp, at: 22)
+check(sh.readout(at: 30) == E16Readout(text: "00:59:58:00", counted: true), "a second L: it stands where the counting ended")
 
 // THE WINDOW'S STATUS shows the E16's own value: one readout for both, marked when it is counted and not read
 var st = E16Timecode()

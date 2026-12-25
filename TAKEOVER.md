@@ -10,9 +10,11 @@ turning the knob 1 ... I'm not selecting clips"*. The E16 word, first in the fir
   (was 3) between probes of a busy Resolve.
 - A press of a knob = 0.0 dB (Remote Mode: note 0 to 15 = knob 1 to 16, 16 = Shift). It drops the turns still waiting. A knob
   with a press of its own: put its number in `E16_NO_RESET` (`app/E16Knobs.swift`).
-- Knob 16 = playback: a press sends the space bar (the API has no play or stop), a turn moves the playhead, 1 frame a step,
-  up to 64 when fast (`e16Frames`). Play or stop is read off the playhead (`E16Transport`); silence on Edit, Cut, Color = plays.
-  Audio tracks 12 and 16 have no knob. The colours of the special knobs: `E16_COLOURS`, one table, all in `app/E16Knobs.swift`.
+- v36, knob 16 = J K L (`E16Transport` in `app/E16Knobs.swift`): turn left = J, press = K (always a stop), turn right = L, sent by
+  `JKLModule.send` (`app/JKL.swift`, lends Resolve the focus). One message = one key, at most one key in `E16_KEY_GAP` (0.2 s). The
+  ring: colour = direction, lit part = keys sent (`E16_SPEEDS` = full). Play or stop is still read off the playhead; silence on
+  Edit, Cut, Color = plays. Only plain play is counted in the timecode, not J or a faster L. Nothing moves the playhead by script.
+  Audio tracks 12 and 16 have no knob. The colours of the special knobs: `E16_COLOURS`, one table.
 - v35, knob 15 = page navigator (`E16PageKnob`): press = Edit / Fairlight (from any other page: Edit), turn = next / previous page
   of Resolve's own bar (`bar` in ~/.config/pages.json), no wrap, one page a message; opened by `PagesModule.open`.
 - v33, the timecode of the playhead, top middle of the E16's screen: the title line of the LABELS message, 101 bytes with the 16

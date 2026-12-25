@@ -9,7 +9,8 @@ let E16_DB_PER_STEP = 0.1
 func e16Track(control k: Int) -> Int { (k % 4) * 4 + k / 4 + 1 }
 
 /// Marko, 25.12.2026: "number 16, the last button ... Pressing on it, it is toggle play/pause, and turning it, it just scrolls
-/// through my timeline." Numbered as on the device; it sets no level.
+/// through my timeline." Then, the same day: "Knob 16 is JKL. Backwards is pressing J multiple times. Pressing on the knob is a K,
+/// and L forward is turning clockwise." Numbered as on the device; it sets no level.
 let E16_PLAY_KNOB = 16
 /// Marko, 25.12.2026: "make knob 15 very special. When I press it, it toggles between Fairlight and edit page. When I turn it, it
 /// goes page by page ... So this is basically a page navigator." It sets no level either.
@@ -19,7 +20,7 @@ func e16SetsLevel(control k: Int) -> Bool { ![E16_PAGE_KNOB, E16_PLAY_KNOB].cont
 /// What a special knob shows; the raw value is its word on the E16's screen (4 characters).
 /// The pages carry the names the scripting API has for them, in the order of Resolve's own menu Workspace > Switch to Page (21.2.2).
 enum E16State: String, CaseIterable {
-    case play = "PLAY", stop = "STOP"
+    case play = "PLAY", stop = "STOP", reverse = "REV"
     case media = "MDIA", photo = "PHOT", cut = "CUT", edit = "EDIT", fusion = "FUSN", color = "COLR", fairlight = "FAIR", deliver = "DELV"
     var page: String { "\(self)" }
     init?(page: String) {
@@ -32,6 +33,7 @@ let E16_PAGES: [E16State] = [.media, .photo, .cut, .edit, .fusion, .color, .fair
 let E16_COLOURS: [E16State: Int] = [
     .play: 0x33D17A,
     .stop: 0xE5484D,
+    .reverse: 0xFFFFFF,
     .media: 0x9B4DFF,
     .photo: 0xFFA8D0,
     .cut: 0xB8C4FF,
@@ -47,9 +49,6 @@ func e16Ring(_ s: E16State, led: Double) -> Ring {
     let c = e16RGB(E16_COLOURS[s] ?? 0).map { Int((Double($0) * 127 / 255 * led).rounded()) }
     return Ring(r: c[0], g: c[1], b: c[2], amount: 1)
 }
-
-/// frames for one turn message (1 ... 8, the E16's own acceleration): slow = one frame, fast = up to 64
-func e16Frames(_ step: Int) -> Int { step * abs(step) }
 
 /// Knobs whose press does NOT reset the level, numbered as on the device (1 ... 16, along the rows). A knob that gets a press of
 /// its own is entered here.
@@ -73,46 +72,75 @@ struct TurnGate {
     }
 }
 
-/// Knob 16: does Resolve play, and the frames to scroll. The scripting API does not say whether it plays, so it is read off the
-/// playhead: moved in two looks in a row = plays, not moved = stands. On Edit, Cut and Color Resolve is silent while it plays:
-/// silence = plays, unless the knob was pressed since the last answer; then the press counts.
+/// Resolve's own transport keys, the names JKL.swift sends them by
+enum E16Key: String { case j = "J", k = "K", l = "L" }
+/// One turn message = one key, whatever its size (1 ... 8 is the E16's acceleration), but at most one key in this many seconds:
+/// a fast turn sends a message every 25 to 50 ms, and 30 L are not wanted. How many messages one detent sends is not measured
+/// yet; the log tells the messages and the keys of every turn.
+let E16_KEY_GAP = 0.2
+/// the ring of knob 16 is full after so many keys in one direction
+let E16_SPEEDS = 6
+
+/// Knob 16 = J K L: which key an event of the knob sends, and what its ring shows. Each more J or L is one step faster, Resolve
+/// itself does that. The scripting API does not say whether it plays, so that is read off the playhead: moved the same way in two
+/// looks in a row = plays, not moved = stands. On Edit, Cut and Color Resolve is silent while it plays: silence = plays, unless
+/// a key went out since the last answer; then the key counts.
 struct E16Transport {
-    private(set) var state: E16State?
+    private(set) var state: E16State?                       // .play, .stop or .reverse
+    private(set) var step = 0                               // the keys sent in this direction, 1 ... E16_SPEEDS; 0 = stands
     private var last: (frame: Int, at: Double)?
-    private var moves = 0, quiet = 0.0                      // until `quiet` Resolve may not have followed the press yet
-    private var pressed = false, silent = false
-    private var waiting = 0
+    private var moves = 0, quiet = 0.0                      // until `quiet` Resolve may not have followed the key yet
+    private var sent = false
+    private var keyAt = -1.0
 
-    var scrolls: Bool { waiting != 0 }
-
-    mutating func press(at t: Double) {
-        state = state == .play ? .stop : .play
-        pressed = true; quiet = t + 0.5; moves = 0
+    /// nil = no key: too soon after the last one (also after K: the knob moves a little under a press, the stop must stay)
+    mutating func turn(_ messageStep: Int, at t: Double) -> E16Key? {
+        guard messageStep != 0, t - keyAt >= E16_KEY_GAP else { return nil }
+        run(messageStep < 0 ? .reverse : .play, one: 1)
+        key(at: t)
+        return messageStep < 0 ? .j : .l
+    }
+    /// always K, a real stop
+    mutating func press(at t: Double) -> E16Key {
+        state = .stop; step = 0
+        key(at: t)
+        return .k
+    }
+    private mutating func key(at t: Double) { keyAt = t; sent = true; quiet = t + 0.5; moves = 0 }
+    /// the same direction: `one` step more; the other one begins at step 1
+    private mutating func run(_ to: E16State, one: Int) {
+        step = state == to ? min(E16_SPEEDS, step + one) : 1
+        state = to
     }
 
-    /// Resolve answered; moved = this call scrolled
-    mutating func look(frame: Int, at t: Double, moved: Bool = false) {
-        silent = false; pressed = false
-        guard let l = last, !moved, t >= quiet else { last = (frame, t); moves = 0; return }
+    /// Resolve answered
+    mutating func look(frame: Int, at t: Double) {
+        sent = false
+        guard let l = last, t >= quiet else { last = (frame, t); moves = 0; return }
         guard t - l.at >= 0.15 else { return }              // too soon to tell a slow playhead from a standing one
         last = (frame, t)
-        moves = frame == l.frame ? 0 : moves + 1
-        if moves == 0 { state = .stop } else if moves >= 2 { state = .play }
+        let way = (frame - l.frame).signum()
+        moves = way == 0 ? 0 : moves.signum() == -way ? way : moves + way
+        if moves == 0 { state = .stop; step = 0 } else if abs(moves) >= 2 { run(way > 0 ? .play : .reverse, one: 0) }
     }
 
     mutating func noAnswer() {
-        silent = true; last = nil; moves = 0
-        if !pressed { state = .play }
-        if state == .play { waiting = 0 }
+        last = nil; moves = 0
+        if !sent, step == 0 { run(.play, one: 0) }
     }
 
-    /// false = dropped: it plays and Resolve is silent; kept, the playhead would jump at the stop
-    mutating func turn(_ step: Int) -> Bool {
-        if silent && state == .play { return false }
-        waiting += e16Frames(step)
-        return true
+    /// 4 characters: STOP, PLAY, then the direction and the step: "L 2", "J 1"
+    var word: String {
+        guard let state else { return "" }
+        return state == .reverse ? "J \(step)" : state == .play && step > 1 ? "L \(step)" : state.rawValue
     }
-    mutating func take() -> Int { defer { waiting = 0 }; return waiting }
+    /// the colour = the direction, how much is lit = the step; stopped = all of it. nil = not known
+    func ring(led: Double) -> Ring? {
+        guard let state else { return nil }
+        var r = e16Ring(state, led: led)
+        if state != .stop { r.amount = Double(step) / Double(E16_SPEEDS) }
+        return r
+    }
 }
 
 /// the pages ticked in Resolve (pages_helper.py enabled_pages), in Resolve's order; not known = all of them
@@ -153,7 +181,7 @@ struct E16PageKnob {
     }
 }
 
-/// a frame number as HH:MM:SS:FF, drop frame with ";" (the same count as tc_of in scripts/e16_clip.py)
+/// a frame number as HH:MM:SS:FF, drop frame with ";"
 func e16Timecode(_ frame: Int, rate: Double, drop: Bool) -> String {
     let fps = max(1, Int(rate.rounded()))
     var n = max(0, frame)
@@ -182,6 +210,7 @@ struct E16Timecode {
     private(set) var at = 0.0                               // when `frame` was true
     private var playing = false
     private var guessed = false                             // it stopped on a counted frame, Resolve has not answered since
+    private var shuttling = false                           // J, or L more than once: the speed is not known, nothing is counted
     private let silence = 0.4                               // an answer younger than this is shown as it is
 
     mutating func answer(frame f: Int, rate r: Double, drop d: Bool, end e: Int, at t: Double) {
@@ -193,13 +222,20 @@ struct E16Timecode {
         if !now { guessed = counting(at: t); frame = place(at: t) }
         at = max(at, t); playing = now
     }
+    /// knob 16 or Resolve changed the transport at `t`; only plain play is counted
+    mutating func follow(_ p: E16Transport, at t: Double) {
+        let fast = p.state == .reverse || p.step > 1, was = shuttling
+        plays(p.state == .play && !fast, at: t)
+        if was && !fast { guessed = guessed || t - at > silence }
+        shuttling = fast
+    }
     private func counting(at t: Double) -> Bool { frame != nil && playing && t - at > silence }
     private func place(at t: Double) -> Int? {
         guard let f = frame, counting(at: t) else { return frame }
         return min(f + Int((t - at) * rate + 0.001), max(end - 1, f))
     }
     func text(at t: Double) -> String { place(at: t).map { e16Timecode($0, rate: rate, drop: drop) } ?? "" }
-    func readout(at t: Double) -> E16Readout { E16Readout(text: text(at: t), counted: guessed || counting(at: t)) }
+    func readout(at t: Double) -> E16Readout { E16Readout(text: text(at: t), counted: guessed || counting(at: t) || (frame != nil && shuttling && t - at > silence)) }
 }
 
 struct E16Knobs {
