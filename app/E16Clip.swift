@@ -86,6 +86,7 @@ final class E16Clip: ObservableObject {
     private var waiting = 0                                 // steps turned, not yet sent
     private var flying = 0                                  // steps in the call that runs, or whose end is not known
     private var clip: String?, level = 0.0
+    private var written: String?                            // the title on the E16's screen now (the level in dB)
 
     func start() {
         _ = rings                                           // made here, before two threads can ask for it
@@ -149,6 +150,7 @@ final class E16Clip: ObservableObject {
             port = p
             p.send(E16Light.shared.screen < 0.5 ? E16Message.clear
                    : E16Message.labels(title: E16Tag.title("CLIP LEVEL", app: APP_NAME), labels: ["TR 1"]))
+            lock.lock(); written = nil; lock.unlock()
             rings.reset()
             log("E16 in Remote Mode")
             DispatchQueue.main.async { self.found = true }
@@ -170,7 +172,19 @@ final class E16Clip: ObservableObject {
     private func paint() {
         lock.lock()
         let shown: Double? = clip == nil ? nil : max(-100, min(30, level + Double(waiting + flying) * E16_DB_PER_STEP))
+        // the screen: the level in dB as the title (Marko, 25.12.2026: "on display, I want to have readout of decibels for my clip")
+        // no track numbers, dB only (his word); the cell of knob 1 has 4 characters: one decimal where it fits, else whole dB
+        let text = shown.map { String(format: "%+.1f DB", abs($0) < 0.05 ? 0.0 : $0) } ?? "NO CLIP"
+        let cell = shown.map { v -> String in
+            let one = String(format: "%+.1f", abs(v) < 0.05 ? 0.0 : v)
+            return one.count <= 4 ? one : String(format: "%+.0f", v)
+        } ?? ""
+        let fresh = text != written
+        if fresh { written = text }
         lock.unlock()
+        if fresh, E16Light.shared.screen >= 0.5 {
+            device.async { [self] in port?.send(E16Message.labels(title: E16Tag.title(text, app: APP_NAME), labels: [cell])) }
+        }
         var all = Array(repeating: Ring(r: 0, g: 0, b: 0, amount: 0), count: 16)
         if let dB = shown {
             let k = E16Light.shared.ledLevel
