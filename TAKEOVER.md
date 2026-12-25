@@ -1,5 +1,16 @@
 # TAKEOVER
 
+**25.12.2026, E16 knob 1 (on main, still v32, not released).** Marko: *"if I want to adjust the clip level on track 1, I am
+turning the knob 1 ... I'm not selecting clips"*. The E16 word, first in the first row: green = this app holds the OXI E16
+(kits/e16-badge, copied unchanged). Knob 1 sets the AudioVolume of the clip under the playhead on audio track 1, 0.1 dB a step.
+- `app/E16Clip.swift`: every MIDI source of the E16, a turn on two sources counted once, one thread to Resolve, ring 1.
+- `scripts/e16_clip.py`: runs in the router's worker, reads the level and adds the steps; `INTENT` tells whether a call that
+  Resolve never answered still arrived. The knob for the next tracks: `track` is already its argument.
+- `scripts/resolve_router.py`: `quiet` calls are not logged, the page is still looked at once a second while polled, 1.5 s
+  (was 3) between probes of a busy Resolve.
+- Tests: `tests/test_e16_clip_script.py` (no Resolve), `tests/test_e16_clip_level.py` (the running app and Resolve, no hand;
+  only on a copy of the timeline of TEST_EK1_E16, `--hold` takes pictures of the E16).
+
 **25.12.2026, v32: one name everywhere.** Marko: *"we need to rename the repository and project and the software to
 DaVinci Resolve Assistant"*. Repository and folder are DAVINCI_RESOLVE_ASSISTANT (until 25.12.2026 DAVINCI_RESOLVE_ACTIONS);
 the updater asks the new repository. KEPT with the old name on purpose: the bundle id

@@ -74,3 +74,12 @@ Poll the mouse (macOS draws a status item once per display, only one copy owns t
   the detector called a working Resolve hung, again and again. Marko had it removed: "please remove this checking of responding of DaVinci Resolve completely. I do not need it at all."
 - **Another repository may import a script from here.** claude-code/tools/resolve_guard.py imported hang_restart.save_and_quit; grep
   ~/Developer before deleting a script.
+
+## 25.12.2026 (E16 knob 1)
+
+- **When the last CoreMIDI client of a process is disposed, the next one hears nothing.** Keep one for the app's life.
+- **A request given up by the client still stands in the router's queue** and runs later. A call that changes something waits
+  for the router's own answer; the time limit is the router's `timeout`.
+- **`GetItemListInTrack("audio")` lists cross fades too**, without `AudioVolume`, over the clips they join.
+- **Right after `OpenPage` Resolve ignores `SetCurrentTimecode`**: set it until it reads back.
+- **`macro ax-menu` takes about 8 s to return while Resolve plays on Edit**: never time a Stop by it.

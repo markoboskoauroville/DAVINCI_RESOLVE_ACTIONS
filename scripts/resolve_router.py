@@ -52,6 +52,7 @@ LIB = '/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusi
 PAGES = ['media', 'cut', 'edit', 'fusion', 'color', 'fairlight', 'deliver', 'photo']
 PROBE = 3           # seconds a probe may take before Resolve counts as busy
 LOOK = 1.0          # seconds between looks at the page while idle
+PROBE_GAP = 1.5     # seconds without a probe after one that failed: a Stop on Edit is noticed within 2 s (25.12.2026)
 SYNC_EVERY = 3.0    # seconds between looks at the two frame rates (26.10.2026)
 SYNC_CODE = r'''
 def _n(v):
@@ -219,6 +220,9 @@ class Router:
             except queue.Empty:
                 self.look()
                 continue
+            # the E16's looks come five times a second: the page and the frame rate are still looked at, once in LOOK
+            if self.state == 'ready' and time.time() - getattr(self, '_looked', 0) > LOOK:
+                self.look()
             if self.state != 'ready' and not self.probe():
                 box.put((503, {'ok': False, 'busy': True, 'state': self.state, 'since': self.since,
                                'error': 'Resolve is %s (for %ds): try again later' % (self.state, time.time() - self.since)}))
@@ -258,7 +262,8 @@ class Router:
         return False
 
     def look(self):
-        """Idle: keep the page fresh, and while busy keep probing (no more often than every 3 s)."""
+        """Idle: keep the page fresh, and while busy keep probing (PROBE_GAP between two)."""
+        self._looked = time.time()
         if self.state == 'ready':
             ans = self.call({'kind': 'page'}, PROBE)
             if ans is None:
@@ -268,7 +273,7 @@ class Router:
                 if time.time() - getattr(self, '_synced', 0) > SYNC_EVERY:
                     self._synced = time.time()
                     self.sync_playback_rate()
-        elif time.time() - getattr(self, '_probed', 0) > 3:
+        elif time.time() - getattr(self, '_probed', 0) > PROBE_GAP:
             self._probed = time.time()
             self.probe()
 
@@ -291,6 +296,8 @@ class Router:
                 self._refused = getattr(self, '_refused', set()) | {key}
 
     def note(self, job, outcome, seconds):
+        if job.get('quiet') and outcome in ('ok', 'busy'):       # a look, many a second: only its trouble is written
+            return
         what = job['kind'] if job['kind'] != 'run' else 'run ' + (os.path.basename(job.get('file') or '') or 'code')
         if job['kind'] == 'open':
             what += ' ' + job['page']
@@ -303,7 +310,7 @@ class Router:
         if job['kind'] == 'run' and self.hold and self.hold['until'] > time.time() and job.get('who') != self.hold['who']:
             return 423, {'ok': False, 'held': True, 'by': self.hold['who'], 'until': self.hold['until'],
                          'error': 'Resolve is held by %s for %ds more' % (self.hold['who'], self.hold['until'] - time.time())}
-        if self.state in ('busy', 'gone') and time.time() - getattr(self, '_probed', 0) < 3:
+        if self.state in ('busy', 'gone') and time.time() - getattr(self, '_probed', 0) < PROBE_GAP:
             return 503, {'ok': False, 'busy': True, 'state': self.state, 'since': self.since,
                          'error': 'Resolve is %s (for %ds): try again later' % (self.state, time.time() - self.since)}
         box = queue.Queue()
@@ -387,7 +394,7 @@ class Door(BaseHTTPRequestHandler):
             if not (b.get('code') or b.get('file')):
                 return self.send(400, {'error': 'give "code" or "file"'})
             job = {'kind': 'run', 'who': who, 'code': b.get('code'), 'file': b.get('file'), 'args': b.get('args', []),
-                   'timeout': min(float(b.get('timeout', 60)), 1800)}
+                   'quiet': bool(b.get('quiet')), 'timeout': min(float(b.get('timeout', 60)), 1800)}
             self.send(*R.submit(job, 1))
         elif u.path == '/hold':
             if R.hold and R.hold['until'] > time.time() and R.hold['who'] != who:

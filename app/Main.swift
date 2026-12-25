@@ -31,6 +31,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
     let actions = ActionsModule()
     let jkl = JKLModule()
     let multicam = MultiCamModule()
+    let e16 = E16Clip()          // the E16's knobs set clip levels (E16Clip.swift); always off at start: no app takes the E16 by itself
     @Published var on: [String: Bool] = [:]
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
@@ -69,6 +70,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
             if resolveFront() { HotKeys.shared.arm() } else { HotKeys.shared.disarm() }
         }
+        e16.start()
         rebindKeys()
         if resolveApp() != nil { display.read() }
         paint()
@@ -197,6 +199,7 @@ struct SettingsView: View {
         VStack(spacing: 0) {
         // v3 (19.10.2026): ON / OFF first, above the scrolling modules; the ✕ at the far right closes the window only
         HStack(spacing: 4) {
+            E16Switch(e16: u.e16)                       // first in the first row, as in every app that uses the E16
             Text("DAVINCI RESOLVE ASSISTANT").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(.white)
             Text("v\(VERSION)").font(.system(size: 11, design: .monospaced)).foregroundColor(GREY).padding(.trailing, 6)     // v31: at the top
                 .onTapGesture { NSWorkspace.shared.open(URL(string: RELEASES)!) }.help("The newest version")
@@ -390,7 +393,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         s.activate(ignoringOtherApps: true)
         return false
     }
-    func applicationWillTerminate(_ n: Notification) { UMBRELLA.pages.stopHelper() }
+    func applicationWillTerminate(_ n: Notification) { UMBRELLA.e16.quit(); UMBRELLA.pages.stopHelper() }
 }
 
 @main struct DaVinciResolveActions: App {
