@@ -4,15 +4,15 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-let VERSION = 31
+let VERSION = 32
 let APP_NAME = "DaVinci Resolve Assistant"
-let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ACTIONS/releases/latest"
+let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ASSISTANT/releases/latest"
 let BUNDLE = "com.blackmagic-design.DaVinciResolve"
 let PYTHON = NSHomeDirectory() + "/.pyenv/versions/3.10.14/bin/python3"
 // the scripts ship inside the app (Resources/scripts); in a development run they are read from the repository
 let SCRIPTS: String = {
     let inApp = (Bundle.main.resourcePath ?? "") + "/scripts"
-    return FileManager.default.fileExists(atPath: inApp) ? inApp : NSHomeDirectory() + "/Developer/DAVINCI_RESOLVE_ACTIONS/scripts"
+    return FileManager.default.fileExists(atPath: inApp) ? inApp : NSHomeDirectory() + "/Developer/DAVINCI_RESOLVE_ASSISTANT/scripts"
 }()
 let UTILITY = NSHomeDirectory() + "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility"
 

@@ -12,7 +12,7 @@ import AppKit
 
 enum Updater {
     struct Config {
-        static let repo = "markoboskoauroville/DAVINCI_RESOLVE_ACTIONS"
+        static let repo = "markoboskoauroville/DAVINCI_RESOLVE_ASSISTANT"
         static let asset = "app.zip"
         static let sign = "Mantra Apps"
     }

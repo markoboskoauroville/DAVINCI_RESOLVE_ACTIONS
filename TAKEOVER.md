@@ -1,5 +1,13 @@
 # TAKEOVER
 
+**25.12.2026, v32: one name everywhere.** Marko: *"we need to rename the repository and project and the software to
+DaVinci Resolve Assistant"*. Repository and folder are DAVINCI_RESOLVE_ASSISTANT (until 25.12.2026 DAVINCI_RESOLVE_ACTIONS);
+the updater asks the new repository. KEPT with the old name on purpose: the bundle id
+`community.auroville.davinciresolveactions` (settings and Accessibility hang on it), the executable `DaVinciResolveActions`
+inside the app, the files `~/.config/resolve-actions-*.json`. The older repository that had this name (Resolve's menu
+scripts, `~/Developer/resolve-scripts`) is now DAVINCI_RESOLVE_MENU_SCRIPTS. Built and released from this Mac:
+`heavy run ... ./build.sh`, zip, `gh release create`; the GitHub workflow only runs by hand.
+
 **31.10.2026, v17: TOP on the first row.** Marko: *"Each needs to have the same user interface elements. On, off and
 top"*. TOP (TopWord in Common.swift) left of PERMISSIONS and ✕; green = window `.floating`, UserDefaults `onTop`,
 applied at launch. OFF, TOP, PERMISSIONS, ✕ are Accessibility buttons (`off`, `top`, `permissions`, `close`).

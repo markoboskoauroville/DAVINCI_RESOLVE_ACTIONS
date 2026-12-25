@@ -3,9 +3,7 @@
 # release zip is downloaded, unzipped into /Applications and re-signed "Mantra Apps" (workflows/README.md, Install).
 name: build
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_dispatch:   # no push build since v32 (25.12.2026): built, signed and released from this Mac
 permissions:
   contents: write
 env:
