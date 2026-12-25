@@ -94,6 +94,46 @@ struct E16Transport {
     mutating func take() -> Int { defer { waiting = 0 }; return waiting }
 }
 
+/// a frame number as HH:MM:SS:FF, drop frame with ";" (the same count as tc_of in scripts/e16_clip.py)
+func e16Timecode(_ frame: Int, rate: Double, drop: Bool) -> String {
+    let fps = max(1, Int(rate.rounded()))
+    var n = max(0, frame)
+    if drop {
+        let d = fps / 15, rest = n % (fps * 600 - 9 * d)
+        n += 9 * d * (n / (fps * 600 - 9 * d)) + (rest >= d ? d * ((rest - d) / (fps * 60 - d)) : 0)
+    }
+    let s = n / fps
+    return String(format: "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) + (drop ? ";" : ":") + String(format: "%02d", n % fps)
+}
+
+/// the top line of the E16's screen has 16 characters and shows 15: 11 of them in the middle (Marko, 25.12.2026: "a timecode
+/// readout top middle of the matrix display. I only need that one, current timecode")
+func e16Title(_ timecode: String) -> String { timecode.isEmpty ? "" : "  " + timecode + "   " }
+
+/// The playhead for the E16's screen. Resolve answers: its own number, as read. It plays and Resolve is silent (Edit, Cut,
+/// Color): counted by the clock from the last known frame, until Resolve answers again and puts it right.
+struct E16Timecode {
+    private var frame: Int?, rate = 25.0, drop = false, end = 0
+    private(set) var at = 0.0                               // when `frame` was true
+    private var playing = false
+    private let silence = 0.4                               // an answer younger than this is shown as it is
+
+    mutating func answer(frame f: Int, rate r: Double, drop d: Bool, end e: Int, at t: Double) {
+        frame = f; rate = r; drop = d; end = e; at = t
+    }
+    /// it started or stopped at `t`
+    mutating func plays(_ now: Bool, at t: Double) {
+        guard now != playing else { return }
+        if !now { frame = place(at: t) }
+        at = max(at, t); playing = now
+    }
+    private func place(at t: Double) -> Int? {
+        guard let f = frame, playing, t - at > silence else { return frame }
+        return min(f + Int((t - at) * rate + 0.001), max(end - 1, f))
+    }
+    func text(at t: Double) -> String { place(at: t).map { e16Timecode($0, rate: rate, drop: drop) } ?? "" }
+}
+
 struct E16Knobs {
     /// one knob's order to Resolve: steps on the level Resolve has, or (after a press) on 0.0 dB
     private struct Order {

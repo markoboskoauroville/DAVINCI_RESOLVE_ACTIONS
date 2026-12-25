@@ -13,6 +13,9 @@ turning the knob 1 ... I'm not selecting clips"*. The E16 word, first in the fir
 - Knob 16 = playback: a press sends the space bar (the API has no play or stop), a turn moves the playhead, 1 frame a step,
   up to 64 when fast (`e16Frames`). Play or stop is read off the playhead (`E16Transport`); silence on Edit, Cut, Color = plays.
   Audio track 16 has no knob. The colours of the special knobs: `E16_COLOURS`, one table, all in `app/E16Knobs.swift`.
+- v33, the timecode of the playhead, top middle of the E16's screen: the title line of the LABELS message, 101 bytes with the 16
+  cells. `E16Timecode` (`app/E16Knobs.swift`): as read while Resolve answers; while it plays silently (Edit, Cut, Color) counted
+  by the clock from the last known frame. Write log: `defaults write community.auroville.davinciresolveactions e16Log -bool true`.
 - Tests: `tests/test_e16_clip_script.py` (no Resolve), `tests/test_e16_clip_level.py` (the running app and Resolve, no hand;
   only on a copy of the timeline of TEST_EK1_E16, `--hold` takes pictures of the E16).
 

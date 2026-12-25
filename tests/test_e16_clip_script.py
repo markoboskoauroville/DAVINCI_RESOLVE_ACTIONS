@@ -118,6 +118,12 @@ assert call(t, scroll=1)['frame'] == 250 and call(t, scroll=-1)['frame'] == 199
 t.tc = '00:00:03:24'                                            # a level and a scroll in one call: the level is of the old place
 assert call(t, '1:1', scroll=1)['levels'] == [-9.0] and a.p['AudioVolume'] == -2.0
 
+# what the timecode on the E16's screen counts with; a timeline without audio has its own rate too
+r = call(Timeline([[]], '00:01:00;02', '29.97 DF'))
+assert (r['frame'], r['rate'], r['drop'], r['end']) == (1800, 29.97, True, 200), r
+r = call(Timeline([], '00:00:01:00', '24'))
+assert (r['frame'], r['rate'], r['drop']) == (24, 24.0, False), r
+
 # frame -> timecode and back, drop frame too, over every minute rule
 g = {'project': None}
 sys.argv = ['x', '', '1', '0', '0']

@@ -78,7 +78,13 @@ final class E16Clip: ObservableObject {
     private var gate = TurnGate()
     private var knobs = E16Knobs()                          // the 16 levels and the steps on their way
     private var transport = E16Transport()                  // knob 16
-    private var written: [String]?                          // the 16 cells on the E16's screen now
+    private var timecode = E16Timecode()                    // the top line of the E16's screen
+    private var turnedAt: Double?                           // the first turn not yet answered, for the log
+    private var written: [String]?                          // the top line and the 16 cells on the E16's screen now
+    private var ticker: DispatchSourceTimer?                // counts the timecode while Resolve is silent
+    /// each write of the screen and the time from a turn to its level into the log, also while the app runs:
+    /// defaults write community.auroville.davinciresolveactions e16Log -bool true
+    private var logs: Bool { UserDefaults.standard.bool(forKey: "e16Log") }
 
     func start() {
         _ = rings                                           // made here, before two threads can ask for it
@@ -101,7 +107,7 @@ final class E16Clip: ObservableObject {
         on = mine
         log("E16 \(mine ? "ON" : "OFF")")
         lock.lock()
-        live = mine; run += 1; knobs = E16Knobs(); gate = TurnGate(); transport = E16Transport()
+        live = mine; run += 1; knobs = E16Knobs(); gate = TurnGate(); transport = E16Transport(); timecode = E16Timecode(); turnedAt = nil
         let r = run
         lock.broadcast(); lock.unlock()
         if mine {
@@ -116,9 +122,14 @@ final class E16Clip: ObservableObject {
             }
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.sources?.rescan(); self?.connect() }
             connect()
+            let tick = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "mantra.e16.timecode"))
+            tick.schedule(deadline: .now(), repeating: 0.05)      // paint() sends only a screen that changed
+            tick.setEventHandler { [weak self] in self?.tick() }
+            tick.resume(); ticker = tick
             let t = Thread { [weak self] in self?.drive(r) }
             t.name = "mantra.e16.resolve"; t.qualityOfService = .userInteractive; t.start()
         } else {
+            ticker?.cancel(); ticker = nil
             timer?.invalidate(); timer = nil; found = false; playback = nil
             device.async { self.port = nil }
         }
@@ -141,7 +152,13 @@ final class E16Clip: ObservableObject {
             guard let p = E16Port() else { return }
             guard p.enterRemote(timeout: 1), live, E16Owner.holds(APP_NAME) else { log("E16 does not answer ENTER"); return }
             port = p
-            p.send(E16Message.clear)                        // paint() writes the levels
+            // how fast the screen takes text: 20 writes, then ENTER again; its answer comes after them
+            let t0 = CACurrentMediaTime()
+            for i in 0..<20 { p.send(E16Message.labels(title: "", labels: ["\(i)"])) }
+            let t1 = CACurrentMediaTime(), heard = p.enterRemote(timeout: 1)
+            log(String(format: "E16 screen: 20 writes handed over in %.1f ms, ", (t1 - t0) * 1000)
+                + (heard ? String(format: "all taken after %.1f ms", (CACurrentMediaTime() - t0) * 1000) : "no answer after them"))
+            p.send(E16Message.clear)                        // paint() writes the timecode and the levels
             lock.lock(); written = nil; lock.unlock()
             rings.reset()
             log("E16 in Remote Mode")
@@ -156,6 +173,7 @@ final class E16Clip: ObservableObject {
         lock.lock()
         guard live, step != 0, gate.accepts(source, cc, at: CACurrentMediaTime()) else { lock.unlock(); return }
         let kept = e16SetsLevel(control: Int(cc) - 1) ? knobs.turn(track: e16Track(control: Int(cc) - 1), step) : transport.turn(step)
+        if kept, turnedAt == nil, e16SetsLevel(control: Int(cc) - 1) { turnedAt = CACurrentMediaTime() }
         lock.signal(); lock.unlock()
         if kept { paint() }
     }
@@ -184,29 +202,43 @@ final class E16Clip: ObservableObject {
             let no = MultiCamModule.send(CGKeyCode(KEYS["space"]!), [])
             guard no.isEmpty else { log("E16: knob \(note + 1) pressed: \(no)"); return }
             lock.lock()
-            transport.press(at: CACurrentMediaTime()); let s = transport.state
+            let t = CACurrentMediaTime()
+            transport.press(at: t); let s = transport.state
+            timecode.plays(s == .play, at: t)
             lock.unlock()
             log("E16: knob \(note + 1) pressed, space bar sent: \(s?.rawValue ?? "?")")
             paint()
         }
     }
 
+    private func tick() {
+        lock.lock()
+        let now = e16Title(timecode.text(at: CACurrentMediaTime()))
+        let old = !live || now == written?.first
+        lock.unlock()
+        if !old { paint() }
+    }
+
     /// each ring: its clip's level with the steps on their way, -60 ... +12 dB; amber above 0 dB; no clip or no track = dark.
-    /// The screen: the same levels in dB in the same places, no title and no track numbers (Marko, 25.12.2026).
+    /// The screen: the same levels in dB in the same places, no track numbers, and the timecode in the middle of the top line (Marko, 25.12.2026).
     private func paint() {
         lock.lock()
         let shown = (0..<16).map { knobs.shown(e16Track(control: $0)) }
         let play = live ? transport.state : nil, at = E16_PLAY_KNOB - 1
         var cells = shown.map { $0.map(e16Cell) ?? "" }
         cells[at] = play?.rawValue ?? ""
-        let fresh = cells != written
-        if fresh { written = cells }
+        let title = e16Title(timecode.text(at: CACurrentMediaTime()))
+        let fresh = written != [title] + cells
+        if fresh { written = [title] + cells }
+        if fresh, E16Light.shared.screen >= 0.5 {           // queued under the lock: an older screen never overtakes a newer one
+            let bytes = E16Message.labels(title: title, labels: cells), tell = logs
+            device.async { [self] in
+                port?.send(bytes)
+                if tell { log("E16 screen: \(title.trimmingCharacters(in: .whitespaces)), \(bytes.count) bytes: " + bytes.map { String(format: "%02X", $0) }.joined()) }
+            }
+        }
         lock.unlock()
         DispatchQueue.main.async { if self.playback != play { self.playback = play } }
-        if fresh, E16Light.shared.screen >= 0.5 {
-            let text = cells
-            device.async { [self] in port?.send(E16Message.labels(title: "", labels: text)) }
-        }
         let k = E16Light.shared.ledLevel
         func c(_ v: Double) -> Int { k <= 0 ? 0 : max(v > 0 ? 1 : 0, Int((v * k).rounded())) }
         var all = shown.map { dB -> Ring in
@@ -224,13 +256,14 @@ final class E16Clip: ObservableObject {
         var seq = Int(Date().timeIntervalSince1970 * 10)    // never a number of an earlier run
         var answers = false                                 // steps go only to a Resolve that answered the call before
         var unknown = 0                                     // the call whose end is not known
-        var last = 0.0
+        var last = 0.0, lastTurn = 0.0                      // the last call, the last one with steps
         var scrolls = 0, frames = 0, slowest = 0.0, off = 0, scrolledAt = 0.0        // one line in the log for a scroll
         while true {
             lock.lock()
-            // a turn goes out at once, but never two calls within 0.1 s; without a turn the ring looks five times a second
+            // a turn goes out at once, but never two turns within 0.1 s; without a turn the ring looks five times a second, ten
+            // times while it plays (the timecode)
             while run == r {
-                let now = CACurrentMediaTime(), due = last + (!answers ? 0.3 : transport.scrolls ? 0.05 : knobs.turned ? 0.1 : 0.2)
+                let now = CACurrentMediaTime(), due = !answers ? last + 0.3 : transport.scrolls ? last + 0.05 : knobs.turned ? lastTurn + 0.1 : last + (transport.state == .play ? 0.1 : 0.2)
                 if now >= due { break }
                 lock.wait(until: Date().addingTimeInterval(due - now))
             }
@@ -240,6 +273,7 @@ final class E16Clip: ObservableObject {
             lock.unlock()
 
             last = CACurrentMediaTime(); seq += 1
+            if !sent.isEmpty { lastTurn = last }
             let (code, body) = call([sent, "\(seq)", "\(unknown)", "\(scroll)"])
 
             lock.lock()
@@ -247,7 +281,16 @@ final class E16Clip: ObservableObject {
             if code == 200, let res = body["result"] as? [String: Any] {
                 if unknown != 0 { knobs.giveBack(landed: res["landed"] as? [Int] ?? []); unknown = 0 }
                 _ = knobs.answer(timeline: res["tl"] as? String, levels: (res["levels"] as? [Any] ?? []).map { ($0 as? NSNumber)?.doubleValue })
-                if let f = res["frame"] as? Int { transport.look(frame: f, at: CACurrentMediaTime(), moved: scroll != 0) }
+                if let f = res["frame"] as? Int {
+                    transport.look(frame: f, at: CACurrentMediaTime(), moved: scroll != 0)
+                    timecode.answer(frame: f, rate: (res["rate"] as? NSNumber)?.doubleValue ?? 25, drop: res["drop"] as? Bool ?? false,
+                                    end: (res["end"] as? NSNumber)?.intValue ?? 0, at: CACurrentMediaTime())
+                    timecode.plays(transport.state == .play, at: CACurrentMediaTime())
+                } else { timecode = E16Timecode() }         // no timeline is open
+                if !sent.isEmpty, let t = turnedAt {
+                    if logs { log(String(format: "E16: turn to level %.0f ms", (CACurrentMediaTime() - t) * 1000)) }
+                    turnedAt = knobs.turned ? CACurrentMediaTime() : nil
+                }
                 if let s = res["scroll"] as? [NSNumber], s.count == 2 {
                     scrolls += 1; frames += scroll; slowest = max(slowest, s[0].doubleValue); off = max(off, abs(s[1].intValue)); scrolledAt = last
                 } else if scrolls > 0, last - scrolledAt > 1 {
@@ -262,8 +305,11 @@ final class E16Clip: ObservableObject {
                 answers = false
                 if code == 503 || code == 423 { if unknown == 0 { knobs.giveBack(landed: []) } }     // it never ran
                 else if !sent.isEmpty { unknown = seq }
-                if code == 504 || (code == 503 && body["state"] as? String == "busy") { transport.noAnswer() }
-                if body["state"] as? String == "gone" { knobs = E16Knobs(); transport = E16Transport(); unknown = 0 }
+                if code == 504 || (code == 503 && body["state"] as? String == "busy") {
+                    transport.noAnswer()
+                    timecode.plays(transport.state == .play, at: timecode.at)     // silent since the last answer
+                }
+                if body["state"] as? String == "gone" { knobs = E16Knobs(); transport = E16Transport(); timecode = E16Timecode(); unknown = 0 }
             }
             lock.unlock()
             paint()

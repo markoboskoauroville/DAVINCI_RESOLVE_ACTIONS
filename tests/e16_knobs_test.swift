@@ -113,6 +113,40 @@ check(!t.turn(3) && !t.scrolls, "playing on Edit: Resolve cannot scroll, nothing
 t.press(at: 10)
 check(t.turn(3) && t.scrolls, "stopped, Resolve not back yet: the turn waits")
 
+// THE TIMECODE, top middle of the E16's screen: live as Resolve says it, counted by the clock while Resolve is silent
+func screen(_ m: [UInt8]) -> [String] {                         // the bytes sent -> the title and the 16 cells
+    let body = Array(m.dropFirst(E16Message.header.count + 2).dropLast())
+    var raw: [UInt8] = []
+    for i in stride(from: 0, to: body.count, by: 8) {
+        for (k, b) in body[(i + 1)..<min(i + 8, body.count)].enumerated() { raw.append(b | (body[i] >> UInt8(k) & 1) << 7) }
+    }
+    let s = raw.map { String(UnicodeScalar($0)) }.joined()
+    return [String(s.prefix(16))] + (0..<16).map { n in String(s.dropFirst(16 + n * 4).prefix(4)) }
+}
+var tc = E16Timecode()
+check(tc.text(at: 1) == "", "nothing known: nothing shown")
+tc.answer(frame: 90000, rate: 25, drop: false, end: 90500, at: 10)
+tc.plays(false, at: 10)
+check(tc.text(at: 99) == "01:00:00:00", "parked: it stands")
+let sentScreen = screen(E16Message.labels(title: e16Title(tc.text(at: 99)), labels: ["-5.0", "", "+3.2"]))
+check(sentScreen[0] == "  01:00:00:00   ", "in the middle of the 15 characters that are seen")
+check(sentScreen[1] == "-5.0" && sentScreen[3] == "+3.2", "the levels keep their places")
+tc.plays(true, at: 20)                                          // knob 16 on Edit, Resolve goes silent
+var seen: [String] = []
+for i in 0...200 { let x = tc.text(at: 20 + Double(i) * 0.05); if x != seen.last { seen.append(x) } }
+check(seen.last == "01:00:10:00" && seen == seen.sorted() && seen.count > 150, "10 s of play: the frames count, \(seen.count) values")
+check(tc.text(at: 100) == "01:00:19:24", "never behind the end of the timeline")
+tc.plays(false, at: 24)
+check(tc.text(at: 60) == "01:00:04:00", "stopped by the knob, Resolve still silent: it stands")
+tc.answer(frame: 90103, rate: 25, drop: false, end: 90500, at: 61)
+check(tc.text(at: 61) == "01:00:04:03", "Resolve is back: its own number")
+tc.plays(true, at: 61); tc.answer(frame: 90106, rate: 25, drop: false, end: 90500, at: 61.1)
+check(tc.text(at: 61.2) == "01:00:04:06", "Fairlight: as read, nothing added")
+tc.answer(frame: 95000, rate: 25, drop: false, end: 90500, at: 70); tc.plays(false, at: 70)
+check(tc.text(at: 71) == "01:03:20:00", "parked behind the end")
+check(e16Timecode(1800, rate: 29.97, drop: true) == "00:01:00;02" && e16Timecode(17982, rate: 29.97, drop: true) == "00:10:00;00", "drop frame")
+check(e16Timecode(86400, rate: 23.976, drop: false) == "01:00:00:00", "23.976")
+
 // USB (1) and Bluetooth (2) bring the same press and turn: once; one gate for both, so a late copy never undoes the other
 var g = TurnGate()
 check(g.accepts(1, 5, at: 10.00) && !g.accepts(2, 5, at: 10.03), "one press on two sources")

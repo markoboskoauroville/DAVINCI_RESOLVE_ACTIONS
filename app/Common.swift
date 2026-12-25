@@ -4,7 +4,7 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 
-let VERSION = 32
+let VERSION = 33
 let APP_NAME = "DaVinci Resolve Assistant"
 let RELEASES = "https://github.com/markoboskoauroville/DAVINCI_RESOLVE_ASSISTANT/releases/latest"
 let BUNDLE = "com.blackmagic-design.DaVinciResolve"

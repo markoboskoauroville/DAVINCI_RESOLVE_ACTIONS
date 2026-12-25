@@ -3,7 +3,7 @@ Run by the app through the router (POST /run, file): args = steps as "track:dB,t
 of a call whose end is unknown (0 = none), frames to move the playhead (knob 16; 0 = none). Nothing is selected. The new level = the level Resolve has at this moment + the dB
 asked for ("=dB": that level itself, a press of the knob), kept inside -100 ... +30.
 
-result = {"tl": timeline id, "frame", "levels": one for each track there is (None = no clip), "landed": tracks or None,
+result = {"tl": timeline id, "frame", "rate", "drop": drop frame, "end": the frame after the last, "levels": one for each track there is (None = no clip), "landed": tracks or None,
 "refused": tracks, "scroll": None or [ms for the set, frames between where the playhead is and where it was sent]}
 
 Before levels are set, the call's number and each track's clip and target are written to INTENT. When Resolve did not answer (it
@@ -57,12 +57,16 @@ def scrolled(tl, frame, by, tc, rate):
     return to, [ms, frame_of(tl.GetCurrentTimecode(), rate) - to]
 
 
+def rate_of(tl):
+    r = re.match(r'[\d.]+', str(tl.GetSetting('timelineFrameRate')))
+    return float(r.group(0)) if r else 25.0
+
+
 def clips(tl, uid, track, fresh):
     c = C.tracks.get(track)
     if fresh or not c or c['tl'] != uid or time.time() - c['at'] > 1.0:
         items = [(i.GetStart(), i.GetEnd(), i) for i in (tl.GetItemListInTrack('audio', track) or [])]
-        rate = re.match(r'[\d.]+', str(tl.GetSetting('timelineFrameRate')))
-        c = C.tracks[track] = {'tl': uid, 'at': time.time(), 'items': items, 'rate': float(rate.group(0)) if rate else 25.0}
+        c = C.tracks[track] = {'tl': uid, 'at': time.time(), 'items': items, 'rate': rate_of(tl)}
     return c
 
 
@@ -110,9 +114,10 @@ def main(steps, seq, check, scroll):
     add = {int(n): dB for n, dB in (s.split(':') for s in steps.split(',') if s)}
     out = {'tl': uid, 'frame': None, 'landed': landed(tl, uid, check) if check > 0 else None, 'refused': [], 'scroll': None}
     lists = {n: clips(tl, uid, n, fresh=n in add) for n in range(1, count + 1)}
-    rate = lists[1]['rate'] if lists else 25.0
+    rate = lists[1]['rate'] if lists else rate_of(tl)
     tc = tl.GetCurrentTimecode()
     frame = out['frame'] = frame_of(tc, rate)
+    out.update(rate=rate, drop=';' in tc, end=tl.GetEndFrame())
     found = {n: under(c, frame) for n, c in lists.items()}
 
     todo = {n: (found[n][0], round(max(-100.0, min(30.0, float(dB[1:]) if dB[0] == '=' else found[n][1] + float(dB))), 3))
