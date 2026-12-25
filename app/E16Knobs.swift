@@ -112,26 +112,35 @@ func e16Title(_ timecode: String) -> String { timecode.isEmpty ? "" : "  " + tim
 
 /// The playhead for the E16's screen. Resolve answers: its own number, as read. It plays and Resolve is silent (Edit, Cut,
 /// Color): counted by the clock from the last known frame, until Resolve answers again and puts it right.
+/// what the E16's top line and the window's status show, one value for both; counted = by the clock, not read from Resolve
+struct E16Readout: Equatable {
+    let text: String, counted: Bool
+    var title: String { e16Title(text) }
+}
+
 struct E16Timecode {
     private var frame: Int?, rate = 25.0, drop = false, end = 0
     private(set) var at = 0.0                               // when `frame` was true
     private var playing = false
+    private var guessed = false                             // it stopped on a counted frame, Resolve has not answered since
     private let silence = 0.4                               // an answer younger than this is shown as it is
 
     mutating func answer(frame f: Int, rate r: Double, drop d: Bool, end e: Int, at t: Double) {
-        frame = f; rate = r; drop = d; end = e; at = t
+        frame = f; rate = r; drop = d; end = e; at = t; guessed = false
     }
     /// it started or stopped at `t`
     mutating func plays(_ now: Bool, at t: Double) {
         guard now != playing else { return }
-        if !now { frame = place(at: t) }
+        if !now { guessed = counting(at: t); frame = place(at: t) }
         at = max(at, t); playing = now
     }
+    private func counting(at t: Double) -> Bool { frame != nil && playing && t - at > silence }
     private func place(at t: Double) -> Int? {
-        guard let f = frame, playing, t - at > silence else { return frame }
+        guard let f = frame, counting(at: t) else { return frame }
         return min(f + Int((t - at) * rate + 0.001), max(end - 1, f))
     }
     func text(at t: Double) -> String { place(at: t).map { e16Timecode($0, rate: rate, drop: drop) } ?? "" }
+    func readout(at t: Double) -> E16Readout { E16Readout(text: text(at: t), counted: guessed || counting(at: t)) }
 }
 
 struct E16Knobs {

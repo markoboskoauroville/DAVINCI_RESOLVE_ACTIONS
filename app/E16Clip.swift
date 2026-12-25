@@ -55,6 +55,7 @@ final class E16Clip: ObservableObject {
     @Published private(set) var on = false
     @Published private(set) var found = false              // the E16 is on this Mac and answered ENTER
     @Published private(set) var playback: E16State?          // knob 16: what the row beside the switch shows
+    @Published private(set) var readout: E16Readout?         // the timecode beside it, as on the E16's screen
     private let hub = E16Hub.shared
     private var watch: AnyCancellable?
     private var sources: E16Sources?
@@ -130,7 +131,7 @@ final class E16Clip: ObservableObject {
             t.name = "mantra.e16.resolve"; t.qualityOfService = .userInteractive; t.start()
         } else {
             ticker?.cancel(); ticker = nil
-            timer?.invalidate(); timer = nil; found = false; playback = nil
+            timer?.invalidate(); timer = nil; found = false; playback = nil; readout = nil
             device.async { self.port = nil }
         }
     }
@@ -227,7 +228,9 @@ final class E16Clip: ObservableObject {
         let play = live ? transport.state : nil, at = E16_PLAY_KNOB - 1
         var cells = shown.map { $0.map(e16Cell) ?? "" }
         cells[at] = play?.rawValue ?? ""
-        let title = e16Title(timecode.text(at: CACurrentMediaTime()))
+        let clock = timecode.readout(at: CACurrentMediaTime()), title = clock.title
+        // queued under the lock: the window never gets an older value after a newer one
+        DispatchQueue.main.async { let v = clock.text.isEmpty ? nil : clock; if self.on, self.readout != v { self.readout = v } }
         let fresh = written != [title] + cells
         if fresh { written = [title] + cells }
         if fresh, E16Light.shared.screen >= 0.5 {           // queued under the lock: an older screen never overtakes a newer one
@@ -352,6 +355,11 @@ struct E16Switch: View {
             if e16.on && !e16.found { Text("NOT FOUND").font(.system(size: 9, weight: .bold)).foregroundColor(AMBER) }
             if e16.on, e16.found, let s = e16.playback {        // knob 16, in the colour of its ring
                 Text(s.rawValue).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(s))
+            }
+            if e16.on, e16.found, let r = e16.readout {         // grey with ~ : counted by the clock, not read from Resolve
+                Text((r.counted ? "~" : "") + r.text).font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundColor(r.counted ? GREY : .white).lineLimit(1).fixedSize()
+                    .help(r.counted ? "Counted by the clock: Resolve is silent while it plays here." : "The playhead, as Resolve says it.")
             }
             if let other { Text(other).font(.system(size: 9, weight: .bold)).foregroundColor(GREY) }
         }

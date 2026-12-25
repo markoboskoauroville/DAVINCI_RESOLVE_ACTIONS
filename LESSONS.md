@@ -83,3 +83,7 @@ Poll the mouse (macOS draws a status item once per display, only one copy owns t
 - **`GetItemListInTrack("audio")` lists cross fades too**, without `AudioVolume`, over the clips they join.
 - **Right after `OpenPage` Resolve ignores `SetCurrentTimecode`**: set it until it reads back.
 - **`macro ax-menu` takes about 8 s to return while Resolve plays on Edit**: never time a Stop by it.
+
+## Restarting the Assistant drops the E16 (25.12.2026, v34)
+The E16 owner file is bound to the pid: after a quit and a new start the E16 does not come back by itself (the default holder takes it).
+After an install: click the E16 badge, or write ~/.config/mantra-e16-owner.json with the new pid.

@@ -147,6 +147,24 @@ check(tc.text(at: 71) == "01:03:20:00", "parked behind the end")
 check(e16Timecode(1800, rate: 29.97, drop: true) == "00:01:00;02" && e16Timecode(17982, rate: 29.97, drop: true) == "00:10:00;00", "drop frame")
 check(e16Timecode(86400, rate: 23.976, drop: false) == "01:00:00:00", "23.976")
 
+// THE WINDOW'S STATUS shows the E16's own value: one readout for both, marked when it is counted and not read
+var st = E16Timecode()
+func both(_ t: Double) -> (status: String, device: String, counted: Bool) {
+    let r = st.readout(at: t)
+    let top = screen(E16Message.labels(title: r.title, labels: []))[0]
+    return (r.text, top.trimmingCharacters(in: CharacterSet(charactersIn: " \0")), r.counted)
+}
+check(both(1) == ("", "", false), "status: nothing known, nothing shown")
+st.answer(frame: 69347, rate: 25, drop: false, end: 90500, at: 10)
+check(both(10) == ("00:46:13:22", "00:46:13:22", false), "status = E16, read from Resolve")
+st.plays(true, at: 20)
+check(both(20.2).counted == false, "a young answer is a read one")
+check(both(22) == ("00:46:15:22", "00:46:15:22", true), "silent while it plays: status = E16, counted")
+st.plays(false, at: 23)
+check(both(60) == ("00:46:16:22", "00:46:16:22", true), "stopped, still silent: it stays counted")
+st.answer(frame: 69423, rate: 25, drop: false, end: 90500, at: 61)
+check(both(61) == ("00:46:16:23", "00:46:16:23", false), "Resolve is back: read again")
+
 // USB (1) and Bluetooth (2) bring the same press and turn: once; one gate for both, so a late copy never undoes the other
 var g = TurnGate()
 check(g.accepts(1, 5, at: 10.00) && !g.accepts(2, 5, at: 10.03), "one press on two sources")
