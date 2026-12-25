@@ -19,11 +19,12 @@ class Item:
 
 
 class Timeline:
-    def __init__(self, items, tc, rate='25'):
-        self.items, self.tc, self.rate = items, tc, rate
-    GetTrackCount = lambda s, k: 1
+    """tracks: the items of audio track 1, 2, ..."""
+    def __init__(self, tracks, tc, rate='25'):
+        self.tracks, self.tc, self.rate = tracks, tc, rate
+    GetTrackCount = lambda s, k: len(s.tracks)
     GetUniqueId = lambda s: str(id(s))
-    GetItemListInTrack = lambda s, k, n: s.items
+    GetItemListInTrack = lambda s, k, n: s.tracks[n - 1]
     GetSetting = lambda s, k: s.rate
     GetCurrentTimecode = lambda s: s.tc
     GetCurrentTimeline = lambda s: s                            # its own project too
@@ -34,8 +35,8 @@ os.makedirs(home + '/.config')
 os.environ['HOME'] = home
 
 
-def call(tl, add=0, seq=1, check=0):
-    sys.argv = ['x', '1', str(add), str(seq), str(check)]
+def call(tl, steps='', seq=1, check=0):
+    sys.argv = ['x', steps, str(seq), str(check)]
     g = {'project': tl}
     exec(compile(SRC, 'e16_clip.py', 'exec'), g)
     return g['result']
@@ -43,22 +44,49 @@ def call(tl, add=0, seq=1, check=0):
 
 # a fade of 20 frames over the cut at 100, listed between the two clips as Resolve does
 one, fade, two = Item(0, 100, 'one', -5.0), Item(90, 110, 'fade'), Item(100, 200, 'two', -8.0)
-t = Timeline([one, fade, two], '00:00:04:05')                   # frame 105: under the fade, in clip two
-r = call(t, 0.3)
-assert (r['clip'], r['level']) == ('two', -7.7), r
+t = Timeline([[one, fade, two]], '00:00:04:05')                 # frame 105: under the fade, in clip two
+assert call(t, '1:0.3')['levels'] == [-7.7]
 t.tc = '00:00:03:20'                                            # frame 95: under the fade, in clip one
-assert call(t)['clip'] == 'one'
+assert call(t)['levels'] == [-5.0]
 t.tc = '00:00:08:00'
-assert call(t, 1)['clip'] is None and two.p['AudioVolume'] == -7.7
+assert call(t, '1:1')['levels'] == [None] and two.p['AudioVolume'] == -7.7
 
 # drop frame: 00:01:00;02 is frame 1800, 00:10:00;00 is frame 17982
 for tc, f in (('00:01:00;02', 1800), ('00:10:00;00', 17982)):
-    assert call(Timeline([], tc, '29.97 DF'))['frame'] == f
+    assert call(Timeline([[]], tc, '29.97 DF'))['frame'] == f
 
-# the call whose end is unknown: it landed / it did not
-t.tc = '00:00:01:00'
-call(t, 2, seq=7)
-assert one.p['AudioVolume'] == -3.0 and call(t, check=7)['landed'] is True
-one.p['AudioVolume'] = -5.0
-assert call(t, check=7)['landed'] is False and call(t, check=99)['landed'] is False
-print('ALL PASSED')
+# six tracks, a gap on track 3: every track alone, two at once, tracks that are not there
+six = [Item(0, 100, 'c%d' % n, -20.0) for n in range(1, 7)]
+t = Timeline([[c] if n != 2 else [] for n, c in enumerate(six)], '00:00:01:00')
+now = lambda: [c.p['AudioVolume'] for c in six]
+assert call(t)['levels'] == [-20.0, -20.0, None, -20.0, -20.0, -20.0]
+for n in range(1, 17):
+    was = now()
+    r = call(t, '%d:0.5' % n)
+    assert [i + 1 for i, (a, b) in enumerate(zip(was, now())) if a != b] == ([n] if n in (1, 2, 4, 5, 6) else []), n
+    assert len(r['levels']) == 6 and r['levels'] == [v if i != 2 else None for i, v in enumerate(now())]
+assert call(t, '2:-1.5,6:2')['levels'] == [-19.5, -21.0, None, -19.5, -19.5, -17.5]
+assert call(t, '1:99,2:-99')['levels'][:2] == [30.0, -100.0]
+
+# more than 16 tracks: the E16 has 16 knobs
+assert len(call(Timeline([[Item(0, 100, 'x', 0.0)]] * 20, '00:00:01:00'))['levels']) == 16
+
+# the call whose end is unknown: each track by itself landed or not
+for c in six:
+    c.p['AudioVolume'] = -10.0
+call(t, '1:2,4:3,6:-1', seq=7)
+six[3].p['AudioVolume'] = -10.0                                 # as if the call was killed between two sets
+assert sorted(call(t, check=7)['landed']) == [1, 6]
+assert call(t, check=99)['landed'] == [] and call(t)['landed'] is None
+# at the end of the range nothing is set, and that counts as landed: the turn is not kept for ever
+six[0].p['AudioVolume'] = 30.0
+call(t, '1:1', seq=8)
+assert call(t, check=8)['landed'] == [1]
+
+# one track refuses: the others still get theirs
+six[0].p['AudioVolume'] = -10.0
+six[0].SetProperties = lambda p: False
+r = call(t, '1:1,2:1')
+assert (r['levels'][0], r['levels'][1], r['refused']) == (-10.0, -9.0, [1]), r
+assert call(None)['levels'] == []
+print('script: ALL PASSED')

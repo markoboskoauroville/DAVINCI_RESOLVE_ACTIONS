@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""The E16's knob 1 sets the level of the clip under the playhead on audio track 1: the running app against the running Resolve.
+"""The E16's 16 knobs set the level of the clip under the playhead on tracks 1 to 16: the running app against the running Resolve.
 
 No hand: this test makes its own MIDI sources, "OXI E16 Test" and "OXI E16 Test 2", which the app takes up like any E16
 source that appears later, and plays turns into them in the Remote Mode format (E16Message.step: control 1 = knob 1, 1 = one
 step up, 127 = one step down). It presses the app's own E16 switch, reads the levels back through the router, works only in
-the project TEST_EK1_E16, and puts back the project, page and playhead that were there. About a minute.
-    test_e16_clip_level.py            everything
-    test_e16_clip_level.py --hold     only: three pictures of the E16 through the Nothing Phone: two levels and a gap"""
+the project TEST_EK1_E16 (16 audio tracks), and puts back the project, page and playhead that were there. IT SWITCHES THE OPEN
+PROJECT: it does not start when somebody touched the Mac in the last two minutes (--now: he said yes).
+    test_e16_clip_level.py --knobs    the 16 places, two knobs at once, missing tracks, the times (about a minute)
+    test_e16_clip_level.py            everything of knob 1: pages, playing, stops, sources
+    test_e16_clip_level.py --hold     only: two pictures of the E16 through the Nothing Phone: 16 tracks, 6 tracks"""
 import json
 import os
+import re
+import statistics
 import subprocess
 import sys
 import threading
@@ -22,6 +26,8 @@ APP, PROJECT, ME = 'DaVinci Resolve Assistant', 'TEST_EK1_E16', 'EK2-test'
 OWNER = os.path.expanduser('~/.config/mantra-e16-owner.json')
 INTENT = os.path.expanduser('~/.config/resolve-e16-intent.json')
 COPY = 'EK2 knob 1 test'
+# the field from above, screen on top: the audio track of each place; the E16's control number runs along the rows (1 ... 16)
+FIELD = [[1, 5, 9, 13], [2, 6, 10, 14], [3, 7, 11, 15], [4, 8, 12, 16]]
 fails = []
 
 
@@ -52,7 +58,7 @@ def check(name, ok, seen=''):
 
 LEVELS = '''
 t = project.GetCurrentTimeline()
-result = {str(n): [round(c.GetProperties()["AudioVolume"], 3) for c in t.GetItemListInTrack("audio", n)] for n in range(1, 4)}
+result = {str(n): [round(c.GetProperties()["AudioVolume"], 3) for c in t.GetItemListInTrack("audio", n)] for n in range(1, t.GetTrackCount("audio") + 1)}
 result["selected"] = len(t.GetSelectedClips() or [])
 result["tc"] = t.GetCurrentTimecode()
 '''
@@ -62,7 +68,7 @@ def park(page, tc, level=-20.0):
     run('import time\nt = project.GetCurrentTimeline()\nresolve.OpenPage(%r)\n'
         'for _ in range(40):                                    # right after a page change Resolve does not take it at once\n'
         '  t.SetCurrentTimecode(%r); time.sleep(0.1)\n  if t.GetCurrentTimecode() == %r: break\n'
-        'for n in (1, 2, 3):\n  for c in t.GetItemListInTrack("audio", n): c.SetProperties({"AudioVolume": %r})\nresult = 1' % (page, tc, tc, level))
+        'for n in range(1, t.GetTrackCount("audio") + 1):\n  for c in t.GetItemListInTrack("audio", n): c.SetProperties({"AudioVolume": %r})\nresult = 1' % (page, tc, tc, level))
     time.sleep(0.7)                                            # the page is drawn, the app has looked again
     now = run(LEVELS)
     assert now['tc'] == tc, 'parked at %s, not at %s' % (now['tc'], tc)
@@ -93,25 +99,25 @@ def stop():
     sh('macro', 'ax-menu', 'Resolve', 'Playback > Stop')
 
 
-def turns(port, n, step=1, gap=0.025, channel=0):
+def turns(port, n, step=1, gap=0.025, channel=0, knob=1):
     for _ in range(n):
-        port.send(mido.Message('control_change', channel=channel, control=1, value=step & 0x7F))
+        port.send(mido.Message('control_change', channel=channel, control=knob, value=step & 0x7F))
         time.sleep(gap)
 
 
-def until(first, want, secs):
-    """seconds until clip 1 of track 1 has the level wanted, or None"""
+def until(first, want, secs, track=1):
+    """seconds until this clip of the track has the level wanted, or None"""
     t = time.time()
     while time.time() - t < secs:
         now = run(LEVELS)
-        if abs(now['1'][first] - want) < 0.005:
+        if abs(now[str(track)][first] - want) < 0.005:
             return round(time.time() - t, 2)
         time.sleep(0.05)
     return None
 
 
 def changed(a, b):
-    return {(n, i): round(y - x, 3) for n in '123' for i, (x, y) in enumerate(zip(a[n], b[n])) if x != y}
+    return {(n, i): round(y - x, 3) for n in a if n.isdigit() for i, (x, y) in enumerate(zip(a[n], b[n])) if x != y}
 
 
 class Blocked(threading.Thread):
@@ -186,6 +192,84 @@ def worst_stop(start):
     check('the worst moment to stop: Resolve is reached again within 3 s', took <= 3, '%.1f s after the end, %s to %s' % (took, a['tc'], b['tc']))
 
 
+def places(port, page, tc, playing=False):
+    """each of the 16 places by itself: 5 steps change only the track of the table; gives the seconds from the last turn"""
+    a = park(page, tc)
+    have, took, wrong = len([k for k in a if k.isdigit()]), [], []
+    if playing:
+        play()
+        time.sleep(1)
+    for r in range(4):
+        for c in range(4):
+            track = FIELD[r][c]
+            before = run(LEVELS)
+            turns(port, 5, knob=r * 4 + c + 1)
+            if track <= have:
+                s = until(0, before[str(track)][0] + 0.5, 2, track)
+                took.append(2 if s is None else s)
+            else:
+                time.sleep(0.4)
+            seen, want = changed(before, run(LEVELS)), {(str(track), 0): 0.5} if track <= have else {}
+            if seen != want:
+                wrong.append((r + 1, c + 1, seen))
+    b = run(LEVELS)
+    if playing:
+        stop()
+    check('%s %s, %d tracks: each of the 16 places changes only its own track' % ('playing on' if playing else 'parked on', page, have),
+          not wrong and (not playing or a['tc'] != b['tc']), wrong or '')
+    print('      last turn to level: median %.2f s, longest %.2f s' % (statistics.median(took), max(took)), flush=True)
+    check('  the selection is the same', a['selected'] == b['selected'], (a['selected'], b['selected']))
+
+
+ONE_CALL = """import statistics, sys, time
+src = compile(open(%r).read(), 'e16_clip.py', 'exec')
+sys.argv, t = ['x', '', '0', '0'], []
+for _ in range(40):
+    x = time.time(); exec(src, {'project': project, 'result': None}); t.append((time.time() - x) * 1000)
+result = [round(statistics.median(t), 1), round(max(t), 1)]"""
+
+
+def sixteen(port, inside):
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts', 'e16_clip.py')
+    park('fairlight', inside)
+    print('one call for 16 levels, parked: median and longest ms', run(ONE_CALL % script), flush=True)
+    for page in ('fairlight', 'edit'):
+        places(port, page, inside)
+    places(port, 'fairlight', inside, playing=True)
+    a = park('fairlight', inside)
+    for _ in range(20):                                        # track 1 up, track 6 down, in turn
+        turns(port, 1, knob=1, gap=0.01)
+        turns(port, 1, step=-1, knob=6, gap=0.015)
+    time.sleep(0.6)
+    b = run(LEVELS)
+    check('two knobs at once: both land', changed(a, b) == {('1', 0): 2.0, ('6', 0): -2.0}, changed(a, b))
+    left = run('t = project.GetCurrentTimeline()\nwhile t.GetTrackCount("audio") > 6 and t.DeleteTrack("audio", t.GetTrackCount("audio")): pass\n'
+               'result = t.GetTrackCount("audio")')
+    check('the copy has 6 tracks now', left == 6, left)
+    time.sleep(1.2)
+    places(port, 'fairlight', inside)
+
+
+def picture(name):
+    p = subprocess.run(['adb', '-s', '100.67.149.40:5555', 'shell', 'screencap', '-p', '/data/local/tmp/ek2c_%s.png' % name], capture_output=True, timeout=12)
+    print('picture on the phone:', name, p.returncode, flush=True)
+
+
+def hold(inside):
+    park('fairlight', inside)
+    spread = '''
+t = project.GetCurrentTimeline()
+for n in range(1, t.GetTrackCount("audio") + 1): t.GetItemListInTrack("audio", n)[0].SetProperties({"AudioVolume": -60.0 + 4.5 * n})
+result = t.GetTrackCount("audio")'''
+    run(spread)
+    time.sleep(1.5)
+    picture('16_tracks')
+    run('t = project.GetCurrentTimeline()\nwhile t.GetTrackCount("audio") > 6 and t.DeleteTrack("audio", t.GetTrackCount("audio")): pass')
+    time.sleep(1.5)
+    picture('6_tracks')
+    sh('wincap', APP, '/tmp/ek2c_window.png')
+
+
 def body():
     where = run('t = project.GetCurrentTimeline()\nresult = [(c.GetStart(), c.GetEnd()) for c in t.GetItemListInTrack("audio", 1)]')
     print('clips on track 1:', where, flush=True)
@@ -205,14 +289,9 @@ def body():
     time.sleep(1.5)
     try:
         if '--hold' in sys.argv:
-            run('t = project.GetCurrentTimeline()\nresult = t.DeleteClips([t.GetItemListInTrack("audio", 1)[2]], False)')
-            for name, k, dB in (('clip1_-12dB', 0, -12.0), ('clip2_-45dB', 1, -45.0), ('gap', 2, -12.0)):
-                park('fairlight', tc(where[k][0] + 50), dB)
-                time.sleep(1)
-                p = subprocess.run(['adb', '-s', '100.67.149.40:5555', 'shell', 'screencap', '-p', '/data/local/tmp/ek2_%s.png' % name], capture_output=True, timeout=12)
-                print('picture on the phone:', name, p.returncode, flush=True)
-            sh('wincap', APP, '/tmp/ek2_window.png')
-            return
+            return hold(inside)
+        if '--knobs' in sys.argv:
+            return sixteen(one, inside)
         for secs in (3, 14):                                   # 14: longer than the router's own probe waits
             playing_on_edit(one, secs, inside, where)
         worst_stop(tc(where[-1][1] - 335))
@@ -271,7 +350,10 @@ def body():
 
 
 def main():
-    lease = subprocess.run(['dispatch', 'acquire', 'davinci-resolve', '--who', ME, '--what', 'E16 knob 1 test', '--ttl', '600', '--wait', '30'], capture_output=True, text=True)
+    idle = int(re.search(r'"HIDIdleTime" = (\d+)', sh('ioreg', '-c', 'IOHIDSystem')).group(1)) / 1e9
+    if idle < 120 and '--now' not in sys.argv:
+        sys.exit('NOT STARTED: somebody used this Mac %.0f s ago, and this test switches the open project' % idle)
+    lease = subprocess.run(['dispatch', 'acquire', 'davinci-resolve', '--who', ME, '--what', 'E16 knobs test', '--ttl', '600', '--wait', '30'], capture_output=True, text=True)
     if lease.returncode:
         sys.exit('FAIL  davinci-resolve is taken: ' + lease.stdout + lease.stderr)
     before, copied = None, False

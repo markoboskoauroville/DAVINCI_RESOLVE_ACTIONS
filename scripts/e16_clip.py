@@ -1,12 +1,14 @@
-"""e16_clip.py: the level of the audio clip under the playhead on one track, read and (with steps) changed. Run by the app
-through the router (POST /run, file): args = track, dB to add, number of this call, number of a call whose end is unknown.
-Nothing is selected. The new level = the level Resolve has at this moment + the dB asked for, kept inside -100 ... +30.
+"""e16_clip.py: the levels of the audio clips under the playhead on tracks 1 to 16, read and (with steps) changed, in one call.
+Run by the app through the router (POST /run, file): args = steps as "track:dB,track:dB" (or empty), number of this call, number
+of a call whose end is unknown (0 = none). Nothing is selected. The new level = the level Resolve has at this moment + the dB
+asked for, kept inside -100 ... +30.
 
-result = {"tl": timeline id, "clip": id or None, "name", "level", "frame", "landed": True/False/None}
+result = {"tl": timeline id, "frame", "levels": one for each track there is (None = no clip), "landed": tracks or None,
+"refused": tracks}
 
-Before a level is set, its call number, clip and target are written to INTENT. When Resolve did not answer (it plays on
-Edit, Cut or Color) the router kills the call, and nobody knows whether that level still arrived: the next call names it as
-`check` and gets the answer in "landed", so a turn is never lost and never counted twice."""
+Before levels are set, the call's number and each track's clip and target are written to INTENT. When Resolve did not answer (it
+plays on Edit, Cut or Color) the router kills the call, and nobody knows which levels still arrived: the next call names it as
+`check` and gets the tracks that did in "landed", so a turn is never lost and never counted twice."""
 import json
 import os
 import re
@@ -41,54 +43,69 @@ def clips(tl, uid, track, fresh):
     return c
 
 
-def under(c, frame):
-    # a cross fade is an item of the track too, without a level, and lies over the clips it joins
-    return next((i for a, b, i in c['items'] if a <= frame < b and level(i) is not None), None)
-
-
 def level(item):
     p = item.GetProperties() or {}
     return p.get('AudioVolume')
 
 
-def main(track, add, seq, check):
-    tl = project.GetCurrentTimeline() if project else None      # noqa: F821  project is given by the router
-    if not tl or track > tl.GetTrackCount('audio'):
-        return {'tl': None, 'clip': None, 'landed': None}
-    uid = tl.GetUniqueId()
-    c = clips(tl, uid, track, fresh=add != 0 or check > 0)
-    frame = frame_of(tl.GetCurrentTimecode(), c['rate'])
-    out = {'tl': uid, 'clip': None, 'frame': frame, 'landed': None}
+def under(c, frame):
+    """the clip under the playhead and its level"""
+    for a, b, i in c['items']:
+        if a <= frame < b:
+            v = level(i)
+            if v is not None:       # a cross fade is an item of the track too, without a level, and lies over the clips it joins
+                return i, v
+    return None, None
 
-    if check > 0:
-        out['landed'] = False
-        try:
-            with open(INTENT) as fh:
-                was = json.load(fh)
-        except (OSError, ValueError):
-            was = {}
-        if was.get('seq') == check:
-            for _, _, i in c['items']:
-                if i.GetUniqueId() == was['clip']:
-                    now = level(i)
-                    out['landed'] = now is not None and abs(now - was['target']) < 0.005
-                    break
 
-    item = under(c, frame)
-    if item is None:
-        return out
-    now = level(item)
-    if add:
-        target = round(max(-100.0, min(30.0, now + add)), 3)
-        if target != now:
-            with open(INTENT + '.tmp', 'w') as fh:
-                json.dump({'seq': seq, 'clip': item.GetUniqueId(), 'was': now, 'target': target}, fh)
-            os.replace(INTENT + '.tmp', INTENT)
-            if not item.SetProperties({'AudioVolume': target}):
-                raise RuntimeError('Resolve refused the level %s' % target)
-            now = target
-    out.update(clip=item.GetUniqueId(), name=item.GetName(), level=now)
+def landed(tl, uid, check):
+    """the tracks of call `check` whose clip has the level that was asked for"""
+    try:
+        with open(INTENT) as fh:
+            was = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if was.get('seq') != check:
+        return []
+    out = []
+    for n, (clip, target) in ((int(n), v) for n, v in was['tracks'].items()):
+        if n > tl.GetTrackCount('audio'):
+            continue
+        item = next((i for _, _, i in clips(tl, uid, n, fresh=True)['items'] if i.GetUniqueId() == clip), None)
+        now = level(item) if item else None
+        if now is not None and abs(now - target) < 0.005:
+            out.append(n)
     return out
 
 
-result = main(int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
+def main(steps, seq, check):
+    tl = project.GetCurrentTimeline() if project else None      # noqa: F821  project is given by the router
+    if not tl:
+        return {'tl': None, 'frame': None, 'levels': [], 'landed': None, 'refused': []}
+    uid = tl.GetUniqueId()
+    count = min(16, tl.GetTrackCount('audio'))
+    add = {int(n): float(dB) for n, dB in (s.split(':') for s in steps.split(',') if s)}
+    out = {'tl': uid, 'frame': None, 'landed': landed(tl, uid, check) if check > 0 else None, 'refused': []}
+    lists = {n: clips(tl, uid, n, fresh=n in add) for n in range(1, count + 1)}
+    rate = lists[1]['rate'] if lists else 25.0
+    frame = out['frame'] = frame_of(tl.GetCurrentTimecode(), rate)
+    found = {n: under(c, frame) for n, c in lists.items()}
+
+    todo = {n: (found[n][0], round(max(-100.0, min(30.0, found[n][1] + dB)), 3))
+            for n, dB in add.items() if n in found and found[n][0] is not None}
+    if todo:
+        with open(INTENT + '.tmp', 'w') as fh:
+            json.dump({'seq': seq, 'tracks': {n: (i.GetUniqueId(), target) for n, (i, target) in todo.items()}}, fh)
+        os.replace(INTENT + '.tmp', INTENT)
+    for n, (item, target) in todo.items():
+        if target == found[n][1]:
+            continue
+        if item.SetProperties({'AudioVolume': target}):
+            found[n] = (item, target)
+        else:
+            out['refused'].append(n)
+    out['levels'] = [found[n][1] for n in range(1, count + 1)]
+    return out
+
+
+result = main(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))
