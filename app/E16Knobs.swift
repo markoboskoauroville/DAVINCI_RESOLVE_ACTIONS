@@ -1,4 +1,4 @@
-// E16Knobs.swift: which knob is which track, the steps of the knobs on their way to Resolve, and knob 16, the playback. No device and no Resolve in
+// E16Knobs.swift: which knob is which track, the steps of the knobs on their way to Resolve, and knob 16, the playback, and knob 15, the pages. No device and no Resolve in
 // here, so tests/test_e16_knobs.sh runs it alone. Used by E16Clip.swift, under its lock.
 import Foundation
 
@@ -11,14 +11,35 @@ func e16Track(control k: Int) -> Int { (k % 4) * 4 + k / 4 + 1 }
 /// Marko, 25.12.2026: "number 16, the last button ... Pressing on it, it is toggle play/pause, and turning it, it just scrolls
 /// through my timeline." Numbered as on the device; it sets no level.
 let E16_PLAY_KNOB = 16
-func e16SetsLevel(control k: Int) -> Bool { k + 1 != E16_PLAY_KNOB }
+/// Marko, 25.12.2026: "make knob 15 very special. When I press it, it toggles between Fairlight and edit page. When I turn it, it
+/// goes page by page ... So this is basically a page navigator." It sets no level either.
+let E16_PAGE_KNOB = 15
+func e16SetsLevel(control k: Int) -> Bool { ![E16_PAGE_KNOB, E16_PLAY_KNOB].contains(k + 1) }
 
 /// What a special knob shows; the raw value is its word on the E16's screen (4 characters).
-enum E16State: String, CaseIterable { case play = "PLAY", stop = "STOP" }
+/// The pages carry the names the scripting API has for them, in the order of Resolve's own menu Workspace > Switch to Page (21.2.2).
+enum E16State: String, CaseIterable {
+    case play = "PLAY", stop = "STOP"
+    case media = "MDIA", photo = "PHOT", cut = "CUT", edit = "EDIT", fusion = "FUSN", color = "COLR", fairlight = "FAIR", deliver = "DELV"
+    var page: String { "\(self)" }
+    init?(page: String) {
+        guard let s = E16_PAGES.first(where: { $0.page == page }) else { return nil }
+        self = s
+    }
+}
+let E16_PAGES: [E16State] = [.media, .photo, .cut, .edit, .fusion, .color, .fairlight, .deliver]
 /// THE TABLE OF COLOURS (Marko, 25.12.2026: "play is one color, stop is one color, each page has different color"): changed here only.
 let E16_COLOURS: [E16State: Int] = [
     .play: 0x33D17A,
     .stop: 0xE5484D,
+    .media: 0x9B4DFF,
+    .photo: 0xFFA8D0,
+    .cut: 0xB8C4FF,
+    .edit: 0x3D7BFF,
+    .fusion: 0xFF7A00,
+    .color: 0xFF2FD0,
+    .fairlight: 0xFFE000,
+    .deliver: 0x00E5FF,
 ]
 func e16RGB(_ hex: Int) -> [Int] { [hex >> 16 & 0xFF, hex >> 8 & 0xFF, hex & 0xFF] }
 /// the whole ring in the state's colour; led = the brightness he set, 0 ... 1
@@ -32,7 +53,7 @@ func e16Frames(_ step: Int) -> Int { step * abs(step) }
 
 /// Knobs whose press does NOT reset the level, numbered as on the device (1 ... 16, along the rows). A knob that gets a press of
 /// its own is entered here.
-let E16_NO_RESET: Set<Int> = [E16_PLAY_KNOB]
+let E16_NO_RESET: Set<Int> = [E16_PAGE_KNOB, E16_PLAY_KNOB]
 func e16Resets(control k: Int, without: Set<Int> = E16_NO_RESET) -> Bool { !without.contains(k + 1) }
 
 /// 4 characters for a level: one decimal where it fits, else whole dB
@@ -92,6 +113,44 @@ struct E16Transport {
         return true
     }
     mutating func take() -> Int { defer { waiting = 0 }; return waiting }
+}
+
+/// the pages ticked in Resolve (pages_helper.py enabled_pages), in Resolve's order; not known = all of them
+func e16Bar(_ names: [String]) -> [E16State] {
+    let bar = E16_PAGES.filter { names.contains($0.page) }
+    return bar.isEmpty ? E16_PAGES : bar
+}
+
+/// Knob 15. One message of the E16 = one page, whatever its size (1 ... 8 is the E16's acceleration, not detents). A quick turn
+/// runs ahead of Resolve: the ring shows the page asked for, and only the last one is opened.
+struct E16PageKnob {
+    private(set) var state: E16State?                       // the page shown: Resolve's, or the one asked for
+    private var real: E16State?
+    private var waiting = false
+
+    /// the page Resolve is on; nil = none, or not known
+    mutating func resolve(_ page: E16State?) {
+        real = page
+        if !waiting || page == nil { state = page; waiting = false }
+    }
+    /// true = another page is asked for; at the first and the last page of the bar it stops
+    mutating func turn(_ step: Int, bar: [E16State]) -> Bool {
+        guard let s = state, let at = E16_PAGES.firstIndex(of: s) else { return false }
+        let next = step > 0 ? E16_PAGES[(at + 1)...].first(where: bar.contains) : E16_PAGES[..<at].last(where: bar.contains)
+        return ask(next)
+    }
+    /// Edit <-> Fairlight; from any other page: Edit
+    mutating func press() -> Bool { state == nil ? false : ask(state == .edit ? .fairlight : .edit) }
+    private mutating func ask(_ page: E16State?) -> Bool {
+        guard let page else { return false }
+        state = page; waiting = true
+        return true
+    }
+    /// the page to open now; nil = Resolve is there already
+    mutating func take() -> E16State? {
+        defer { waiting = false }
+        return waiting && state != real ? state : nil
+    }
 }
 
 /// a frame number as HH:MM:SS:FF, drop frame with ";" (the same count as tc_of in scripts/e16_clip.py)

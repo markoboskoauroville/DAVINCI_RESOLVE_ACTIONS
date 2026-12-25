@@ -70,7 +70,7 @@ final class Umbrella: NSObject, ObservableObject, NSMenuDelegate {
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
             if resolveFront() { HotKeys.shared.arm() } else { HotKeys.shared.disarm() }
         }
-        e16.start()
+        e16.start(pages: pages)
         rebindKeys()
         if resolveApp() != nil { display.read() }
         paint()

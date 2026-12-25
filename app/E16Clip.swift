@@ -1,6 +1,7 @@
 // E16Clip.swift: the OXI E16 sets clip levels in Resolve. Marko, 25.12.2026: "if I want to adjust the clip level on track 1,
 // I am turning the knob 1 ... I'm not selecting clips, I'm not selecting track, nothing." Sixteen knobs = audio tracks 1 to 16, down the columns (the
 // table: E16Knobs.swift). Knob 16 is the playback instead: a press = play / stop, a turn moves the playhead (E16Transport).
+// Knob 15 is the page navigator: a press = Edit / Fairlight, a turn = the next or the previous page (E16PageKnob, Pages.swift).
 //
 // While the E16 switch is ON this app holds the E16 (E16Kit.swift, one owner at a time): Remote Mode, relative turns, 0.1 dB a
 // step, so there is no 127 limit and no jump. The turns come in on EVERY MIDI source of the E16 (E16Sources), are summed, and
@@ -56,6 +57,10 @@ final class E16Clip: ObservableObject {
     @Published private(set) var found = false              // the E16 is on this Mac and answered ENTER
     @Published private(set) var playback: E16State?          // knob 16: what the row beside the switch shows
     @Published private(set) var readout: E16Readout?         // the timecode beside it, as on the E16's screen
+    @Published private(set) var page: E16State?              // knob 15: the page, as on its ring
+    private weak var pages: PagesModule?
+    private var pageWatch: AnyCancellable?
+    private var pageSteps: [Int] = [], pageFrom = 0.0, pageNow: DispatchWorkItem?      // main thread: one turn of knob 15, for one OpenPage
     private let hub = E16Hub.shared
     private var watch: AnyCancellable?
     private var sources: E16Sources?
@@ -79,6 +84,7 @@ final class E16Clip: ObservableObject {
     private var gate = TurnGate()
     private var knobs = E16Knobs()                          // the 16 levels and the steps on their way
     private var transport = E16Transport()                  // knob 16
+    private var pageKnob = E16PageKnob()                    // knob 15
     private var timecode = E16Timecode()                    // the top line of the E16's screen
     private var turnedAt: Double?                           // the first turn not yet answered, for the log
     private var written: [String]?                          // the top line and the 16 cells on the E16's screen now
@@ -87,7 +93,13 @@ final class E16Clip: ObservableObject {
     /// defaults write community.auroville.davinciresolveactions e16Log -bool true
     private var logs: Bool { UserDefaults.standard.bool(forKey: "e16Log") }
 
-    func start() {
+    func start(pages p: PagesModule) {
+        pages = p
+        pageWatch = p.$current.removeDuplicates().sink { [weak self] name in
+            guard let self else { return }
+            self.lock.lock(); self.pageKnob.resolve(E16State(page: name)); self.lock.unlock()
+            self.paint()
+        }
         _ = rings                                           // made here, before two threads can ask for it
         hub.start(app: APP_NAME)
         watch = hub.$holder.receive(on: DispatchQueue.main).sink { [weak self] h in self?.follow(h == APP_NAME) }
@@ -131,7 +143,7 @@ final class E16Clip: ObservableObject {
             t.name = "mantra.e16.resolve"; t.qualityOfService = .userInteractive; t.start()
         } else {
             ticker?.cancel(); ticker = nil
-            timer?.invalidate(); timer = nil; found = false; playback = nil; readout = nil
+            timer?.invalidate(); timer = nil; found = false; playback = nil; readout = nil; page = nil
             device.async { self.port = nil }
         }
     }
@@ -173,6 +185,7 @@ final class E16Clip: ObservableObject {
         let step = E16Message.step(value)
         lock.lock()
         guard live, step != 0, gate.accepts(source, cc, at: CACurrentMediaTime()) else { lock.unlock(); return }
+        if Int(cc) == E16_PAGE_KNOB { lock.unlock(); DispatchQueue.main.async { self.pageTurned(step) }; return }
         let kept = e16SetsLevel(control: Int(cc) - 1) ? knobs.turn(track: e16Track(control: Int(cc) - 1), step) : transport.turn(step)
         if kept, turnedAt == nil, e16SetsLevel(control: Int(cc) - 1) { turnedAt = CACurrentMediaTime() }
         lock.signal(); lock.unlock()
@@ -182,6 +195,7 @@ final class E16Clip: ObservableObject {
     /// a press sets the level to 0.0 dB (Marko, 25.12.2026: "when I press the knob so the level is resetting to 0")
     private func pressed(_ source: MIDIEndpointRef, _ note: UInt8) {
         if Int(note) + 1 == E16_PLAY_KNOB { playPressed(source, note); return }
+        if Int(note) + 1 == E16_PAGE_KNOB { pagePressed(source, note); return }
         guard note < 16, e16Resets(control: Int(note)) else { return }      // Remote Mode: note 0 ... 15 = knob 1 ... 16
         let track = e16Track(control: Int(note))
         lock.lock()
@@ -212,6 +226,42 @@ final class E16Clip: ObservableObject {
         }
     }
 
+    /// Knob 15, on the main thread, where Pages.swift lives. The page is opened 0.12 s after the last message: a quick turn over
+    /// three pages is one OpenPage. The log tells the messages of each turn: how many the E16 sends for one detent is not measured yet.
+    private func pageTurned(_ step: Int) {
+        let bar = e16Bar(PAGES_FILE.read()["bar"] as? [String] ?? [])
+        if pageSteps.isEmpty { pageFrom = CACurrentMediaTime() }
+        pageSteps.append(step)
+        lock.lock(); let asked = pageKnob.turn(step, bar: bar); lock.unlock()
+        if asked { paint() }
+        pageNow?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let steps = self.pageSteps.map { String(format: "%+d", $0) }.joined(separator: " "); self.pageSteps = []
+            self.openPage(String(format: "turned, messages %@ in %.0f ms", steps, max(0, CACurrentMediaTime() - self.pageFrom - 0.12) * 1000))
+        }
+        pageNow = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
+    }
+    private func pagePressed(_ source: MIDIEndpointRef, _ note: UInt8) {
+        lock.lock()
+        guard live, gate.accepts(source, note + 1, at: CACurrentMediaTime()) else { lock.unlock(); return }
+        lock.unlock()
+        DispatchQueue.main.async { [self] in
+            lock.lock(); let asked = pageKnob.press(); lock.unlock()
+            if asked { paint() }
+            openPage("pressed")
+        }
+    }
+    /// through the scripting API; while Resolve is silent (it plays on Edit, Cut, Color) by Resolve's own page keys: PagesModule.open
+    private func openPage(_ why: String) {
+        lock.lock()
+        let to = live ? pageKnob.take() : nil, at = pageKnob.state
+        lock.unlock()
+        log("E16: knob \(E16_PAGE_KNOB) \(why): " + (to.map { "open \($0.page)" } ?? "stays on \(at?.page ?? "no page")"))
+        if let to { pages?.open(to.page) }
+    }
+
     private func tick() {
         lock.lock()
         let now = e16Title(timecode.text(at: CACurrentMediaTime()))
@@ -228,6 +278,8 @@ final class E16Clip: ObservableObject {
         let play = live ? transport.state : nil, at = E16_PLAY_KNOB - 1
         var cells = shown.map { $0.map(e16Cell) ?? "" }
         cells[at] = play?.rawValue ?? ""
+        let page = live ? pageKnob.state : nil, pageAt = E16_PAGE_KNOB - 1
+        cells[pageAt] = page?.rawValue ?? ""
         let clock = timecode.readout(at: CACurrentMediaTime()), title = clock.title
         // queued under the lock: the window never gets an older value after a newer one
         DispatchQueue.main.async { let v = clock.text.isEmpty ? nil : clock; if self.on, self.readout != v { self.readout = v } }
@@ -241,7 +293,7 @@ final class E16Clip: ObservableObject {
             }
         }
         lock.unlock()
-        DispatchQueue.main.async { if self.playback != play { self.playback = play } }
+        DispatchQueue.main.async { if self.playback != play { self.playback = play }; if self.page != page { self.page = page } }
         let k = E16Light.shared.ledLevel
         func c(_ v: Double) -> Int { k <= 0 ? 0 : max(v > 0 ? 1 : 0, Int((v * k).rounded())) }
         var all = shown.map { dB -> Ring in
@@ -250,6 +302,7 @@ final class E16Clip: ObservableObject {
             return dB > 0.001 ? Ring(r: c(127), g: c(70), b: 0, amount: amount) : Ring(r: 0, g: c(127), b: c(40), amount: amount)
         }
         all[at] = play.map { e16Ring($0, led: k) } ?? Ring(r: 0, g: 0, b: 0, amount: 0)
+        all[pageAt] = page.map { e16Ring($0, led: k) } ?? Ring(r: 0, g: 0, b: 0, amount: 0)
         rings.update(all)
     }
 
@@ -356,6 +409,9 @@ struct E16Switch: View {
             if e16.on, e16.found, let s = e16.playback {        // knob 16, in the colour of its ring
                 Text(s.rawValue).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(s))
             }
+            if e16.on, e16.found, let p = e16.page {            // knob 15, in the colour of its ring
+                Text(p.rawValue).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(p))
+            }
             if e16.on, e16.found, let r = e16.readout {         // grey with ~ : counted by the clock, not read from Resolve
                 Text((r.counted ? "~" : "") + r.text).font(.system(size: 13, weight: .bold, design: .monospaced))
                     .foregroundColor(r.counted ? GREY : .white).lineLimit(1).fixedSize()
@@ -367,7 +423,7 @@ struct E16Switch: View {
         .onTapGesture { e16.flip() }
         .overlay(RightClick { panel = true })
         .popover(isPresented: $panel, arrowEdge: .bottom) { E16LightPanel() }
-        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 16: press = play / stop, turn = scroll. Click: off. Right click: the E16's lights."
+        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 15: press = Edit / Fairlight, turn = the next page. Knob 16: press = play / stop, turn = scroll. Click: off. Right click: the E16's lights."
                      : "Click: the E16 works here, each knob sets the level of the clip under the playhead on its audio track. Right click: the E16's lights.")
         .axButton("E16", id: "e16", value: e16.on ? "on" : "off") { e16.flip() }
     }

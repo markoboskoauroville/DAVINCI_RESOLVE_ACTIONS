@@ -62,7 +62,7 @@ check(!e16Resets(control: 15, without: [15, 16]) && !e16Resets(control: 14, with
 
 // KNOB 16 = playback: its state, its colour on the wire, its scroll. No level, no reset.
 check(E16_PLAY_KNOB == 16 && !e16Resets(control: 15) && e16Resets(control: 0), "knob 16 leaves the reset")
-check((0..<16).filter { e16SetsLevel(control: $0) } == Array(0..<15), "knob 16 sets no level")
+check((0..<16).filter { e16SetsLevel(control: $0) } == Array(0..<14), "knobs 15 and 16 set no level")
 
 func wire(_ s: E16State) -> [Int] { E16Message.wire(e16Ring(s, led: 1)) }
 check(E16_COLOURS[.play] == 0x33D17A, "on is green")
@@ -112,6 +112,61 @@ t.press(at: 9); t.noAnswer()
 check(!t.turn(3) && !t.scrolls, "playing on Edit: Resolve cannot scroll, nothing is kept for later")
 t.press(at: 10)
 check(t.turn(3) && t.scrolls, "stopped, Resolve not back yet: the turn waits")
+
+// KNOB 15 = the page navigator, against a made-up Resolve: the page it is on, and every OpenPage it gets
+final class FakeResolve {
+    var page = "edit", opened: [String] = []
+    func OpenPage(_ p: String) { page = p; opened.append(p) }
+}
+let fake = FakeResolve()
+let hisBar = e16Bar(["edit", "color", "fairlight", "deliver"])      // his page bar, 25.12.2026
+var n15 = E16PageKnob()
+func looks() { n15.resolve(E16State(page: fake.page)) }
+func opens() { if let p = n15.take() { fake.OpenPage(p.page) }; looks() }
+func turnTo(_ step: Int, _ want: String, _ what: String) { _ = n15.turn(step, bar: hisBar); opens(); check(fake.page == want && n15.state?.page == want, what) }
+func pressTo(_ want: String, _ what: String) { _ = n15.press(); opens(); check(fake.page == want && n15.state?.page == want, what) }
+
+check(E16_PAGE_KNOB == 15 && !e16Resets(control: 14) && !e16SetsLevel(control: 14), "knob 15: no reset, no level")
+check(E16_PAGES.map(\.page) == ["media", "photo", "cut", "edit", "fusion", "color", "fairlight", "deliver"], "Resolve 21.2.2's own order, by its API names")
+check(e16Bar(["photo", "edit", "media"]).map(\.page) == ["media", "photo", "edit"], "the bar in Resolve's order, whatever order it is read in")
+check(e16Bar([]) == E16_PAGES, "bar not known: every page")
+check(!n15.turn(1, bar: hisBar) && !n15.press() && n15.take() == nil, "page not known: nothing")
+looks()
+pressTo("fairlight", "press on Edit = Fairlight")
+pressTo("edit", "press on Fairlight = Edit")
+turnTo(1, "color", "right from Edit = Color, Fusion is not in his bar")
+pressTo("edit", "press on any other page = Edit")
+turnTo(1, "color", "right"); turnTo(1, "fairlight", "Color -> Fairlight"); turnTo(1, "deliver", "Fairlight -> Deliver")
+var calls = fake.opened.count
+turnTo(1, "deliver", "the last page: it stops")
+check(fake.opened.count == calls, "nothing is opened at the end")
+turnTo(-1, "fairlight", "left"); turnTo(-1, "color", "left"); turnTo(-1, "edit", "left")
+calls = fake.opened.count
+turnTo(-1, "edit", "the first page: it stops")
+check(fake.opened.count == calls, "nothing is opened at the start")
+turnTo(8, "color", "a fast message (8) is one page, not eight")
+turnTo(-8, "edit", "and back")
+// three messages before the first page is opened: only the last page is, and the ring is there already
+calls = fake.opened.count
+_ = n15.turn(1, bar: hisBar); _ = n15.turn(1, bar: hisBar); looks(); _ = n15.turn(1, bar: hisBar)
+check(n15.state == .deliver, "the ring runs ahead of Resolve")
+opens(); check(fake.opened.count == calls + 1 && fake.page == "deliver", "one OpenPage for a quick turn")
+fake.page = "cut"; looks()                                      // opened by hand, not in his bar
+turnTo(1, "edit", "right from a page outside the bar: the next one in it")
+fake.page = "cut"; looks(); calls = fake.opened.count
+turnTo(-1, "cut", "left of it there is none")
+check(fake.opened.count == calls, "nothing opened")
+
+// each page its own colour, told apart from every other state, and a page change sends it
+func apart(_ a: E16State, _ b: E16State) -> Int { zip(e16RGB(E16_COLOURS[a]!), e16RGB(E16_COLOURS[b]!)).map { abs($0 - $1) }.reduce(0, +) }
+for a in E16State.allCases { for b in E16State.allCases where a != b { check(apart(a, b) >= 100, "\(a) and \(b) look alike") } }
+fake.page = "edit"; looks()
+var sentColours: [[Int]] = [wire(n15.state!)]
+for _ in 0..<3 { _ = n15.turn(1, bar: hisBar); opens(); sentColours.append(wire(n15.state!)) }
+check(sentColours == [.edit, .color, .fairlight, .deliver].map(wire) && Set(sentColours).count == 4, "a page change sends its colour")
+
+// a level is never touched by control 15: its track has no knob
+check((0..<16).filter { e16SetsLevel(control: $0) }.map(e16Track).sorted() == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15], "tracks 12 and 16 have no knob")
 
 // THE TIMECODE, top middle of the E16's screen: live as Resolve says it, counted by the clock while Resolve is silent
 func screen(_ m: [UInt8]) -> [String] {                         // the bytes sent -> the title and the 16 cells

@@ -12,7 +12,9 @@ turning the knob 1 ... I'm not selecting clips"*. The E16 word, first in the fir
   with a press of its own: put its number in `E16_NO_RESET` (`app/E16Knobs.swift`).
 - Knob 16 = playback: a press sends the space bar (the API has no play or stop), a turn moves the playhead, 1 frame a step,
   up to 64 when fast (`e16Frames`). Play or stop is read off the playhead (`E16Transport`); silence on Edit, Cut, Color = plays.
-  Audio track 16 has no knob. The colours of the special knobs: `E16_COLOURS`, one table, all in `app/E16Knobs.swift`.
+  Audio tracks 12 and 16 have no knob. The colours of the special knobs: `E16_COLOURS`, one table, all in `app/E16Knobs.swift`.
+- v35, knob 15 = page navigator (`E16PageKnob`): press = Edit / Fairlight (from any other page: Edit), turn = next / previous page
+  of Resolve's own bar (`bar` in ~/.config/pages.json), no wrap, one page a message; opened by `PagesModule.open`.
 - v33, the timecode of the playhead, top middle of the E16's screen: the title line of the LABELS message, 101 bytes with the 16
   cells. `E16Timecode` (`app/E16Knobs.swift`): as read while Resolve answers; while it plays silently (Edit, Cut, Color) counted
   by the clock from the last known frame. Write log: `defaults write community.auroville.davinciresolveactions e16Log -bool true`.
