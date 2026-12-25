@@ -10,6 +10,9 @@ turning the knob 1 ... I'm not selecting clips"*. The E16 word, first in the fir
   (was 3) between probes of a busy Resolve.
 - A press of a knob = 0.0 dB (Remote Mode: note 0 to 15 = knob 1 to 16, 16 = Shift). It drops the turns still waiting. A knob
   with a press of its own: put its number in `E16_NO_RESET` (`app/E16Knobs.swift`).
+- Knob 16 = playback: a press sends the space bar (the API has no play or stop), a turn moves the playhead, 1 frame a step,
+  up to 64 when fast (`e16Frames`). Play or stop is read off the playhead (`E16Transport`); silence on Edit, Cut, Color = plays.
+  Audio track 16 has no knob. The colours of the special knobs: `E16_COLOURS`, one table, all in `app/E16Knobs.swift`.
 - Tests: `tests/test_e16_clip_script.py` (no Resolve), `tests/test_e16_clip_level.py` (the running app and Resolve, no hand;
   only on a copy of the timeline of TEST_EK1_E16, `--hold` takes pictures of the E16).
 

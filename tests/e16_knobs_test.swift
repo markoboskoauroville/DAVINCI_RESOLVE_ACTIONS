@@ -1,6 +1,8 @@
 // Run by test_e16_knobs.sh together with app/E16Knobs.swift.
 import Foundation
 
+let APP_NAME = "E16 test"
+
 func check(_ ok: Bool, _ what: String) { if !ok { print("FAIL  \(what)"); exit(1) } }
 
 // the field as he sees it (screen on top): the tracks run down the columns; the controls are numbered along the rows
@@ -57,6 +59,59 @@ check(p.answer(timeline: "B", levels: [-1, -1, -1]) && !p.turned, "a kept press 
 // the table of knobs without the reset (numbers as on the device)
 check((0..<16).allSatisfy { e16Resets(control: $0) == !E16_NO_RESET.contains($0 + 1) }, "the table is used")
 check(!e16Resets(control: 15, without: [15, 16]) && !e16Resets(control: 14, without: [15, 16]) && e16Resets(control: 13, without: [15, 16]), "15 and 16 left out")
+
+// KNOB 16 = playback: its state, its colour on the wire, its scroll. No level, no reset.
+check(E16_PLAY_KNOB == 16 && !e16Resets(control: 15) && e16Resets(control: 0), "knob 16 leaves the reset")
+check((0..<16).filter { e16SetsLevel(control: $0) } == Array(0..<15), "knob 16 sets no level")
+
+func wire(_ s: E16State) -> [Int] { E16Message.wire(e16Ring(s, led: 1)) }
+check(E16_COLOURS[.play] == 0x33D17A, "on is green")
+check(wire(.play) == [25, 104, 61, 16383, 0], "play: the play colour is sent, the whole ring")
+check(wire(.stop) != wire(.play) && wire(.stop) == [114, 36, 38, 16383, 0], "stop: the stop colour is sent")
+check(Set(E16State.allCases.map { E16_COLOURS[$0] ?? 0 }).count == E16State.allCases.count && !E16_COLOURS.values.contains(0), "every state its own colour")
+check(E16State.allCases.allSatisfy { $0.rawValue.count <= 4 }, "4 characters on the E16's screen")
+check(E16Message.wire(e16Ring(.play, led: 0)).prefix(3) == [0, 0, 0], "lights off: dark")
+
+var t = E16Transport()
+check(t.state == nil, "nothing known before Resolve answers")
+t.look(frame: 100, at: 1.0); t.look(frame: 100, at: 1.2)
+check(t.state == .stop, "the playhead stands")
+t.press(at: 2.0)
+check(t.state == .play, "a press: play at once")
+t.look(frame: 100, at: 2.1)
+check(t.state == .play, "Resolve has not started yet: no flicker")
+t.look(frame: 110, at: 2.6); t.look(frame: 115, at: 2.8); t.look(frame: 120, at: 3.0)
+check(t.state == .play, "it plays")
+t.press(at: 3.1)
+check(t.state == .stop, "a press while it plays: stop")
+t.look(frame: 122, at: 3.7); t.look(frame: 122, at: 3.9)
+check(t.state == .stop, "it stands")
+t.look(frame: 127, at: 4.1); t.look(frame: 132, at: 4.3)
+check(t.state == .play, "played with his space bar on Fairlight")
+t.look(frame: 132, at: 4.5)
+check(t.state == .stop, "stopped with his space bar")
+t.look(frame: 900, at: 4.7); t.look(frame: 900, at: 4.9)
+check(t.state == .stop, "one jump is not playing")
+t.noAnswer()
+check(t.state == .play, "Resolve goes silent without a press: it plays on Edit, Cut or Color")
+t.press(at: 6.0); t.noAnswer()
+check(t.state == .stop, "stopped by the knob on Edit, Resolve still silent: the press counts")
+t.look(frame: 1200, at: 8.0)
+check(t.state == .stop, "the first look after a silence compares with nothing")
+t.look(frame: 1200, at: 8.2)
+
+// a slow turn: a frame a step; a fast one goes further, the same both ways
+check([1, 2, 4, 8, -1, -2, -8].map(e16Frames) == [1, 4, 16, 64, -1, -4, -64], "frames for a turn")
+check(t.turn(1) && t.turn(4) && t.turn(-1) && t.scrolls, "turns add up")
+check(t.take() == 16 && !t.scrolls && t.take() == 0, "they go out once")
+_ = t.turn(2)
+t.look(frame: 1216, at: 8.4, moved: true); t.look(frame: 1220, at: 8.6, moved: true)
+check(t.state == .stop, "his own scroll is not playing")
+check(t.take() == 4, "a turn during the call is kept")
+t.press(at: 9); t.noAnswer()
+check(!t.turn(3) && !t.scrolls, "playing on Edit: Resolve cannot scroll, nothing is kept for later")
+t.press(at: 10)
+check(t.turn(3) && t.scrolls, "stopped, Resolve not back yet: the turn waits")
 
 // USB (1) and Bluetooth (2) bring the same press and turn: once; one gate for both, so a late copy never undoes the other
 var g = TurnGate()

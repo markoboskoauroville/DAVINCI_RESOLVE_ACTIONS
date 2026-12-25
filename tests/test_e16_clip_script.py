@@ -27,6 +27,12 @@ class Timeline:
     GetItemListInTrack = lambda s, k, n: s.tracks[n - 1]
     GetSetting = lambda s, k: s.rate
     GetCurrentTimecode = lambda s: s.tc
+    GetStartFrame = lambda s: 0
+    GetEndFrame = lambda s: 200
+    def SetCurrentTimecode(self, tc):
+        self.tc = tc
+        self.sets = getattr(self, 'sets', 0) + 1
+        return True
     GetCurrentTimeline = lambda s: s                            # its own project too
 
 
@@ -35,8 +41,8 @@ os.makedirs(home + '/.config')
 os.environ['HOME'] = home
 
 
-def call(tl, steps='', seq=1, check=0):
-    sys.argv = ['x', steps, str(seq), str(check)]
+def call(tl, steps='', seq=1, check=0, scroll=0):
+    sys.argv = ['x', steps, str(seq), str(check), str(scroll)]
     g = {'project': tl}
     exec(compile(SRC, 'e16_clip.py', 'exec'), g)
     return g['result']
@@ -96,4 +102,28 @@ six[0].SetProperties = lambda p: False
 r = call(t, '1:1,2:1')
 assert (r['levels'][0], r['levels'][1], r['refused']) == (-10.0, -9.0, [1]), r
 assert call(None)['levels'] == []
+
+# knob 16: the playhead moves by frames, inside the timeline; no level is touched, the levels are those of the new place
+a, b = Item(0, 100, 'a', -3.0), Item(100, 200, 'b', -9.0)
+t = Timeline([[a, b]], '00:00:03:24')                           # frame 99, the last of a
+r = call(t, scroll=1)
+assert (r['frame'], t.tc, r['levels']) == (100, '00:00:04:00', [-9.0]), (r, t.tc)
+assert (call(t, scroll=-26)['frame'], t.tc) == (74, '00:00:02:24')
+assert (a.p['AudioVolume'], b.p['AudioVolume']) == (-3.0, -9.0)
+assert call(t, scroll=-5000)['frame'] == 0 and call(t, scroll=5000)['frame'] == 199
+n = t.sets
+assert call(t, scroll=3)['frame'] == 199 and call(t)['frame'] == 199 and t.sets == n      # at the end, or no turn: nothing set
+t.tc = '00:00:10:00'                                            # parked behind the end: a turn right never jumps back
+assert call(t, scroll=1)['frame'] == 250 and call(t, scroll=-1)['frame'] == 199
+t.tc = '00:00:03:24'                                            # a level and a scroll in one call: the level is of the old place
+assert call(t, '1:1', scroll=1)['levels'] == [-9.0] and a.p['AudioVolume'] == -2.0
+
+# frame -> timecode and back, drop frame too, over every minute rule
+g = {'project': None}
+sys.argv = ['x', '', '1', '0', '0']
+exec(compile(SRC, 'e16_clip.py', 'exec'), g)
+for rate, sep in ((25.0, ':'), (23.976, ':'), (29.97, ';'), (59.94, ';'), (30.0, ':')):
+    for f in list(range(0, 40000, 7)) + [1799, 1800, 1801, 3599, 3600, 17981, 17982, 17983, 107892]:
+        assert g['frame_of'](g['tc_of'](f, rate, sep), rate) == f, (rate, f)
+assert g['tc_of'](1800, 29.97, ';') == '00:01:00;02' and g['tc_of'](90000, 25.0, ':') == '01:00:00:00'
 print('script: ALL PASSED')

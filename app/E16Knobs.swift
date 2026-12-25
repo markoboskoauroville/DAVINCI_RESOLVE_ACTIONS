@@ -1,4 +1,4 @@
-// E16Knobs.swift: which knob is which track, and the steps of the 16 knobs on their way to Resolve. No device and no Resolve in
+// E16Knobs.swift: which knob is which track, the steps of the knobs on their way to Resolve, and knob 16, the playback. No device and no Resolve in
 // here, so tests/test_e16_knobs.sh runs it alone. Used by E16Clip.swift, under its lock.
 import Foundation
 
@@ -8,9 +8,31 @@ let E16_DB_PER_STEP = 0.1
 /// Marko, 25.12.2026: "you work in columns. So first column from top to bottom, 1, 2, 3, 4."
 func e16Track(control k: Int) -> Int { (k % 4) * 4 + k / 4 + 1 }
 
+/// Marko, 25.12.2026: "number 16, the last button ... Pressing on it, it is toggle play/pause, and turning it, it just scrolls
+/// through my timeline." Numbered as on the device; it sets no level.
+let E16_PLAY_KNOB = 16
+func e16SetsLevel(control k: Int) -> Bool { k + 1 != E16_PLAY_KNOB }
+
+/// What a special knob shows; the raw value is its word on the E16's screen (4 characters).
+enum E16State: String, CaseIterable { case play = "PLAY", stop = "STOP" }
+/// THE TABLE OF COLOURS (Marko, 25.12.2026: "play is one color, stop is one color, each page has different color"): changed here only.
+let E16_COLOURS: [E16State: Int] = [
+    .play: 0x33D17A,
+    .stop: 0xE5484D,
+]
+func e16RGB(_ hex: Int) -> [Int] { [hex >> 16 & 0xFF, hex >> 8 & 0xFF, hex & 0xFF] }
+/// the whole ring in the state's colour; led = the brightness he set, 0 ... 1
+func e16Ring(_ s: E16State, led: Double) -> Ring {
+    let c = e16RGB(E16_COLOURS[s] ?? 0).map { Int((Double($0) * 127 / 255 * led).rounded()) }
+    return Ring(r: c[0], g: c[1], b: c[2], amount: 1)
+}
+
+/// frames for one turn message (1 ... 8, the E16's own acceleration): slow = one frame, fast = up to 64
+func e16Frames(_ step: Int) -> Int { step * abs(step) }
+
 /// Knobs whose press does NOT reset the level, numbered as on the device (1 ... 16, along the rows). A knob that gets a press of
 /// its own is entered here.
-let E16_NO_RESET: Set<Int> = []
+let E16_NO_RESET: Set<Int> = [E16_PLAY_KNOB]
 func e16Resets(control k: Int, without: Set<Int> = E16_NO_RESET) -> Bool { !without.contains(k + 1) }
 
 /// 4 characters for a level: one decimal where it fits, else whole dB
@@ -28,6 +50,48 @@ struct TurnGate {
         owner[knob] = (source, t)
         return true
     }
+}
+
+/// Knob 16: does Resolve play, and the frames to scroll. The scripting API does not say whether it plays, so it is read off the
+/// playhead: moved in two looks in a row = plays, not moved = stands. On Edit, Cut and Color Resolve is silent while it plays:
+/// silence = plays, unless the knob was pressed since the last answer; then the press counts.
+struct E16Transport {
+    private(set) var state: E16State?
+    private var last: (frame: Int, at: Double)?
+    private var moves = 0, quiet = 0.0                      // until `quiet` Resolve may not have followed the press yet
+    private var pressed = false, silent = false
+    private var waiting = 0
+
+    var scrolls: Bool { waiting != 0 }
+
+    mutating func press(at t: Double) {
+        state = state == .play ? .stop : .play
+        pressed = true; quiet = t + 0.5; moves = 0
+    }
+
+    /// Resolve answered; moved = this call scrolled
+    mutating func look(frame: Int, at t: Double, moved: Bool = false) {
+        silent = false; pressed = false
+        guard let l = last, !moved, t >= quiet else { last = (frame, t); moves = 0; return }
+        guard t - l.at >= 0.15 else { return }              // too soon to tell a slow playhead from a standing one
+        last = (frame, t)
+        moves = frame == l.frame ? 0 : moves + 1
+        if moves == 0 { state = .stop } else if moves >= 2 { state = .play }
+    }
+
+    mutating func noAnswer() {
+        silent = true; last = nil; moves = 0
+        if !pressed { state = .play }
+        if state == .play { waiting = 0 }
+    }
+
+    /// false = dropped: it plays and Resolve is silent; kept, the playhead would jump at the stop
+    mutating func turn(_ step: Int) -> Bool {
+        if silent && state == .play { return false }
+        waiting += e16Frames(step)
+        return true
+    }
+    mutating func take() -> Int { defer { waiting = 0 }; return waiting }
 }
 
 struct E16Knobs {

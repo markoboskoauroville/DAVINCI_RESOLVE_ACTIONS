@@ -1,6 +1,6 @@
 // E16Clip.swift: the OXI E16 sets clip levels in Resolve. Marko, 25.12.2026: "if I want to adjust the clip level on track 1,
 // I am turning the knob 1 ... I'm not selecting clips, I'm not selecting track, nothing." Sixteen knobs = audio tracks 1 to 16, down the columns (the
-// table: E16Knobs.swift).
+// table: E16Knobs.swift). Knob 16 is the playback instead: a press = play / stop, a turn moves the playhead (E16Transport).
 //
 // While the E16 switch is ON this app holds the E16 (E16Kit.swift, one owner at a time): Remote Mode, relative turns, 0.1 dB a
 // step, so there is no 127 limit and no jump. The turns come in on EVERY MIDI source of the E16 (E16Sources), are summed, and
@@ -54,6 +54,7 @@ final class E16Sources {
 final class E16Clip: ObservableObject {
     @Published private(set) var on = false
     @Published private(set) var found = false              // the E16 is on this Mac and answered ENTER
+    @Published private(set) var playback: E16State?          // knob 16: what the row beside the switch shows
     private let hub = E16Hub.shared
     private var watch: AnyCancellable?
     private var sources: E16Sources?
@@ -68,12 +69,15 @@ final class E16Clip: ObservableObject {
         self.device.async { if self.live { self.port?.send(m) } }
     }
 
+    private let keys = DispatchQueue(label: "mantra.e16.keys", qos: .userInteractive)     // a key may wait for the focus
+
     // under `lock`
     private let lock = NSCondition()
     private var live = false
     private var run = 0                                     // which switching-on this is: an old thread sees it and ends
     private var gate = TurnGate()
     private var knobs = E16Knobs()                          // the 16 levels and the steps on their way
+    private var transport = E16Transport()                  // knob 16
     private var written: [String]?                          // the 16 cells on the E16's screen now
 
     func start() {
@@ -97,7 +101,7 @@ final class E16Clip: ObservableObject {
         on = mine
         log("E16 \(mine ? "ON" : "OFF")")
         lock.lock()
-        live = mine; run += 1; knobs = E16Knobs(); gate = TurnGate()
+        live = mine; run += 1; knobs = E16Knobs(); gate = TurnGate(); transport = E16Transport()
         let r = run
         lock.broadcast(); lock.unlock()
         if mine {
@@ -115,7 +119,7 @@ final class E16Clip: ObservableObject {
             let t = Thread { [weak self] in self?.drive(r) }
             t.name = "mantra.e16.resolve"; t.qualityOfService = .userInteractive; t.start()
         } else {
-            timer?.invalidate(); timer = nil; found = false
+            timer?.invalidate(); timer = nil; found = false; playback = nil
             device.async { self.port = nil }
         }
     }
@@ -151,13 +155,14 @@ final class E16Clip: ObservableObject {
         let step = E16Message.step(value)
         lock.lock()
         guard live, step != 0, gate.accepts(source, cc, at: CACurrentMediaTime()) else { lock.unlock(); return }
-        let kept = knobs.turn(track: e16Track(control: Int(cc) - 1), step)
+        let kept = e16SetsLevel(control: Int(cc) - 1) ? knobs.turn(track: e16Track(control: Int(cc) - 1), step) : transport.turn(step)
         lock.signal(); lock.unlock()
         if kept { paint() }
     }
 
     /// a press sets the level to 0.0 dB (Marko, 25.12.2026: "when I press the knob so the level is resetting to 0")
     private func pressed(_ source: MIDIEndpointRef, _ note: UInt8) {
+        if Int(note) + 1 == E16_PLAY_KNOB { playPressed(source, note); return }
         guard note < 16, e16Resets(control: Int(note)) else { return }      // Remote Mode: note 0 ... 15 = knob 1 ... 16
         let track = e16Track(control: Int(note))
         lock.lock()
@@ -168,25 +173,49 @@ final class E16Clip: ObservableObject {
         if kept { paint() }
     }
 
+    /// Knob 16: play / stop is Resolve's own key, the space bar (the scripting API has neither); it works on every page, also
+    /// while the API is silent, and Resolve gets the focus lent when another app is in front (MultiCam.swift, JKL.swift).
+    private func playPressed(_ source: MIDIEndpointRef, _ note: UInt8) {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        guard live, gate.accepts(source, note + 1, at: now) else { lock.unlock(); return }
+        lock.unlock()
+        keys.async { [self] in
+            let no = MultiCamModule.send(CGKeyCode(KEYS["space"]!), [])
+            guard no.isEmpty else { log("E16: knob \(note + 1) pressed: \(no)"); return }
+            lock.lock()
+            transport.press(at: CACurrentMediaTime()); let s = transport.state
+            lock.unlock()
+            log("E16: knob \(note + 1) pressed, space bar sent: \(s?.rawValue ?? "?")")
+            paint()
+        }
+    }
+
     /// each ring: its clip's level with the steps on their way, -60 ... +12 dB; amber above 0 dB; no clip or no track = dark.
     /// The screen: the same levels in dB in the same places, no title and no track numbers (Marko, 25.12.2026).
     private func paint() {
         lock.lock()
         let shown = (0..<16).map { knobs.shown(e16Track(control: $0)) }
-        let cells = shown.map { $0.map(e16Cell) ?? "" }
+        let play = live ? transport.state : nil, at = E16_PLAY_KNOB - 1
+        var cells = shown.map { $0.map(e16Cell) ?? "" }
+        cells[at] = play?.rawValue ?? ""
         let fresh = cells != written
         if fresh { written = cells }
         lock.unlock()
+        DispatchQueue.main.async { if self.playback != play { self.playback = play } }
         if fresh, E16Light.shared.screen >= 0.5 {
-            device.async { [self] in port?.send(E16Message.labels(title: "", labels: cells)) }
+            let text = cells
+            device.async { [self] in port?.send(E16Message.labels(title: "", labels: text)) }
         }
         let k = E16Light.shared.ledLevel
         func c(_ v: Double) -> Int { k <= 0 ? 0 : max(v > 0 ? 1 : 0, Int((v * k).rounded())) }
-        rings.update(shown.map { dB in
+        var all = shown.map { dB -> Ring in
             guard let dB else { return Ring(r: 0, g: 0, b: 0, amount: 0) }
             let amount = max(0.04, min(1, (dB + 60) / 72))
             return dB > 0.001 ? Ring(r: c(127), g: c(70), b: 0, amount: amount) : Ring(r: 0, g: c(127), b: c(40), amount: amount)
-        })
+        }
+        all[at] = play.map { e16Ring($0, led: k) } ?? Ring(r: 0, g: 0, b: 0, amount: 0)
+        rings.update(all)
     }
 
     // MARK: Resolve, one call at a time
@@ -196,26 +225,35 @@ final class E16Clip: ObservableObject {
         var answers = false                                 // steps go only to a Resolve that answered the call before
         var unknown = 0                                     // the call whose end is not known
         var last = 0.0
+        var scrolls = 0, frames = 0, slowest = 0.0, off = 0, scrolledAt = 0.0        // one line in the log for a scroll
         while true {
             lock.lock()
             // a turn goes out at once, but never two calls within 0.1 s; without a turn the ring looks five times a second
             while run == r {
-                let now = CACurrentMediaTime(), due = last + (knobs.turned && answers ? 0.1 : answers ? 0.2 : 0.3)
+                let now = CACurrentMediaTime(), due = last + (!answers ? 0.3 : transport.scrolls ? 0.05 : knobs.turned ? 0.1 : 0.2)
                 if now >= due { break }
                 lock.wait(until: Date().addingTimeInterval(due - now))
             }
             guard run == r else { lock.unlock(); return }
             let sent = answers && unknown == 0 ? knobs.take() : ""
+            let scroll = answers && unknown == 0 ? transport.take() : 0        // its end unknown: gone, a second jump would be worse
             lock.unlock()
 
             last = CACurrentMediaTime(); seq += 1
-            let (code, body) = call([sent, "\(seq)", "\(unknown)"])
+            let (code, body) = call([sent, "\(seq)", "\(unknown)", "\(scroll)"])
 
             lock.lock()
             guard run == r else { lock.unlock(); return }
             if code == 200, let res = body["result"] as? [String: Any] {
                 if unknown != 0 { knobs.giveBack(landed: res["landed"] as? [Int] ?? []); unknown = 0 }
                 _ = knobs.answer(timeline: res["tl"] as? String, levels: (res["levels"] as? [Any] ?? []).map { ($0 as? NSNumber)?.doubleValue })
+                if let f = res["frame"] as? Int { transport.look(frame: f, at: CACurrentMediaTime(), moved: scroll != 0) }
+                if let s = res["scroll"] as? [NSNumber], s.count == 2 {
+                    scrolls += 1; frames += scroll; slowest = max(slowest, s[0].doubleValue); off = max(off, abs(s[1].intValue)); scrolledAt = last
+                } else if scrolls > 0, last - scrolledAt > 1 {
+                    log("E16: scrolled \(frames) frames in \(scrolls) sets, slowest \(slowest) ms, at most \(off) frames off")
+                    scrolls = 0; frames = 0; slowest = 0; off = 0
+                }
                 if let no = res["refused"] as? [Int], !no.isEmpty { log("E16: Resolve refused the level on track \(no)") }
                 if !answers { log("E16: Resolve answers" + (knobs.turned ? ", steps kept" : "")) }
                 answers = true
@@ -224,7 +262,8 @@ final class E16Clip: ObservableObject {
                 answers = false
                 if code == 503 || code == 423 { if unknown == 0 { knobs.giveBack(landed: []) } }     // it never ran
                 else if !sent.isEmpty { unknown = seq }
-                if body["state"] as? String == "gone" { knobs = E16Knobs(); unknown = 0 }
+                if code == 504 || (code == 503 && body["state"] as? String == "busy") { transport.noAnswer() }
+                if body["state"] as? String == "gone" { knobs = E16Knobs(); transport = E16Transport(); unknown = 0 }
             }
             lock.unlock()
             paint()
@@ -249,6 +288,11 @@ final class E16Clip: ObservableObject {
     }
 }
 
+func e16Colour(_ s: E16State) -> Color {
+    let c = e16RGB(E16_COLOURS[s] ?? 0).map { Double($0) / 255 }
+    return Color(red: c[0], green: c[1], blue: c[2])
+}
+
 /// THE E16 SWITCH, first in the first row (modules/e16-one-owner.md): green = the knobs work here, white = off. Left click: on
 /// and off; right click: the E16's lights (the kit's panel).
 struct E16Switch: View {
@@ -260,13 +304,16 @@ struct E16Switch: View {
         HStack(spacing: 4) {
             Text("E16").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(e16.on ? GREEN : .white)
             if e16.on && !e16.found { Text("NOT FOUND").font(.system(size: 9, weight: .bold)).foregroundColor(AMBER) }
+            if e16.on, e16.found, let s = e16.playback {        // knob 16, in the colour of its ring
+                Text(s.rawValue).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(s))
+            }
             if let other { Text(other).font(.system(size: 9, weight: .bold)).foregroundColor(GREY) }
         }
         .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
         .onTapGesture { e16.flip() }
         .overlay(RightClick { panel = true })
         .popover(isPresented: $panel, arrowEdge: .bottom) { E16LightPanel() }
-        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Click: off. Right click: the E16's lights."
+        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 16: press = play / stop, turn = scroll. Click: off. Right click: the E16's lights."
                      : "Click: the E16 works here, each knob sets the level of the clip under the playhead on its audio track. Right click: the E16's lights.")
         .axButton("E16", id: "e16", value: e16.on ? "on" : "off") { e16.flip() }
     }

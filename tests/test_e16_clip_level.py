@@ -6,7 +6,7 @@ source that appears later, and plays turns into them in the Remote Mode format (
 step up, 127 = one step down). It presses the app's own E16 switch, reads the levels back through the router, works only in
 the project TEST_EK1_E16 (16 audio tracks), and puts back the project, page and playhead that were there. IT SWITCHES THE OPEN
 PROJECT: it does not start when somebody touched the Mac in the last two minutes (--now: he said yes).
-    test_e16_clip_level.py --knobs    the 16 places, two knobs at once, missing tracks, the times (about a minute)
+    test_e16_clip_level.py --knobs    the 15 level knobs, two knobs at once, missing tracks, the times (about a minute)
     test_e16_clip_level.py            everything of knob 1: pages, playing, stops, sources
     test_e16_clip_level.py --hold     only: two pictures of the E16 through the Nothing Phone: 16 tracks, 6 tracks"""
 import json
@@ -193,7 +193,7 @@ def worst_stop(start):
 
 
 def places(port, page, tc, playing=False):
-    """each of the 16 places by itself: 5 steps change only the track of the table; gives the seconds from the last turn"""
+    """each of the 15 level knobs by itself: 5 steps change only the track of the table; gives the seconds from the last turn"""
     a = park(page, tc)
     have, took, wrong = len([k for k in a if k.isdigit()]), [], []
     if playing:
@@ -202,6 +202,8 @@ def places(port, page, tc, playing=False):
     for r in range(4):
         for c in range(4):
             track = FIELD[r][c]
+            if track == 16:                                    # knob 16 is the playback: it moves the playhead, no level
+                continue
             before = run(LEVELS)
             turns(port, 5, knob=r * 4 + c + 1)
             if track <= have:
@@ -215,7 +217,7 @@ def places(port, page, tc, playing=False):
     b = run(LEVELS)
     if playing:
         stop()
-    check('%s %s, %d tracks: each of the 16 places changes only its own track' % ('playing on' if playing else 'parked on', page, have),
+    check('%s %s, %d tracks: each of the 15 level knobs changes only its own track' % ('playing on' if playing else 'parked on', page, have),
           not wrong and (not playing or a['tc'] != b['tc']), wrong or '')
     print('      last turn to level: median %.2f s, longest %.2f s' % (statistics.median(took), max(took)), flush=True)
     check('  the selection is the same', a['selected'] == b['selected'], (a['selected'], b['selected']))
@@ -223,7 +225,7 @@ def places(port, page, tc, playing=False):
 
 ONE_CALL = """import statistics, sys, time
 src = compile(open(%r).read(), 'e16_clip.py', 'exec')
-sys.argv, t = ['x', '', '0', '0'], []
+sys.argv, t = ['x', '', '0', '0', '0'], []
 for _ in range(40):
     x = time.time(); exec(src, {'project': project, 'result': None}); t.append((time.time() - x) * 1000)
 result = [round(statistics.median(t), 1), round(max(t), 1)]"""
