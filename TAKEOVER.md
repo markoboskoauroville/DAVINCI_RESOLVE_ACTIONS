@@ -8,6 +8,8 @@ turning the knob 1 ... I'm not selecting clips"*. The E16 word, first in the fir
   Resolve never answered still arrived. The knob for the next tracks: `track` is already its argument.
 - `scripts/resolve_router.py`: `quiet` calls are not logged, the page is still looked at once a second while polled, 1.5 s
   (was 3) between probes of a busy Resolve.
+- A press of a knob = 0.0 dB (Remote Mode: note 0 to 15 = knob 1 to 16, 16 = Shift). It drops the turns still waiting. A knob
+  with a press of its own: put its number in `E16_NO_RESET` (`app/E16Knobs.swift`).
 - Tests: `tests/test_e16_clip_script.py` (no Resolve), `tests/test_e16_clip_level.py` (the running app and Resolve, no hand;
   only on a copy of the timeline of TEST_EK1_E16, `--hold` takes pictures of the E16).
 

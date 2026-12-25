@@ -68,6 +68,13 @@ for n in range(1, 17):
 assert call(t, '2:-1.5,6:2')['levels'] == [-19.5, -21.0, None, -19.5, -19.5, -17.5]
 assert call(t, '1:99,2:-99')['levels'][:2] == [30.0, -100.0]
 
+# a press of a knob: "=0.0" sets the level itself; no clip (3) and no track (9) = nothing
+six[0].p['AudioVolume'] = -33.3
+assert call(t, '1:=0.0,2:0.5,3:=0.0,9:=0.0', seq=5)['levels'] == [0.0, -99.5, None, -19.5, -19.5, -17.5]
+assert sorted(call(t, check=5)['landed']) == [1, 2]
+assert call(t, '1:=0.0', seq=6)['levels'][0] == 0.0 and call(t, check=6)['landed'] == [1]
+assert call(t, '1:=-0.3')['levels'][0] == -0.3
+
 # more than 16 tracks: the E16 has 16 knobs
 assert len(call(Timeline([[Item(0, 100, 'x', 0.0)]] * 20, '00:00:01:00'))['levels']) == 16
 

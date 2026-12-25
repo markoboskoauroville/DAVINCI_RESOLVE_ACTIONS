@@ -16,6 +16,8 @@ final class E16Sources {
     private var joined: Set<MIDIEndpointRef> = []
     /// source, control number, value; on CoreMIDI's thread
     var onControl: ((MIDIEndpointRef, UInt8, UInt8) -> Void)?
+    /// source, note: a knob pressed (0 ... 15) or Shift (16); the release is not told; on CoreMIDI's thread
+    var onPress: ((MIDIEndpointRef, UInt8) -> Void)?
     var onSetup: (() -> Void)?
 
     init() {
@@ -31,6 +33,7 @@ final class E16Sources {
                 while i < words.count {
                     let w = words[i], kind = w >> 28
                     if kind == 0x2, (w >> 20) & 0xF == 0xB { self?.onControl?(source, UInt8((w >> 8) & 0x7F), UInt8(w & 0x7F)) }   // any channel
+                    if kind == 0x2, (w >> 20) & 0xF == 0x9, w & 0x7F > 0 { self?.onPress?(source, UInt8((w >> 8) & 0x7F)) }
                     i += kind == 0x3 || kind == 0x4 ? 2 : kind == 0x5 ? 4 : 1
                 }
             }
@@ -45,17 +48,6 @@ final class E16Sources {
         for s in now.subtracting(joined) { MIDIPortConnectSource(input, s, UnsafeMutableRawPointer(bitPattern: UInt(s))) }
         if now != joined { log("E16 sources: " + (now.map { E16Port.name($0) }.sorted().joined(separator: ", "))) }
         joined = now
-    }
-}
-
-/// One turn that arrives on two sources counts once: the source that spoke first has the knob until it is silent for `hold`.
-struct TurnGate {
-    let hold = 0.15
-    private var owner: [UInt8: (source: UInt32, at: Double)] = [:]
-    mutating func accepts(_ source: UInt32, _ knob: UInt8, at t: Double) -> Bool {
-        if let o = owner[knob], o.source != source, t - o.at < hold { return false }
-        owner[knob] = (source, t)
-        return true
     }
 }
 
@@ -114,6 +106,7 @@ final class E16Clip: ObservableObject {
             if sources == nil {
                 let s = E16Sources()
                 s.onControl = { [weak self] src, cc, v in self?.turned(src, cc, v) }
+                s.onPress = { [weak self] src, note in self?.pressed(src, note) }
                 s.onSetup = { [weak self] in self?.connect() }
                 sources = s
             }
@@ -160,6 +153,18 @@ final class E16Clip: ObservableObject {
         guard live, step != 0, gate.accepts(source, cc, at: CACurrentMediaTime()) else { lock.unlock(); return }
         let kept = knobs.turn(track: e16Track(control: Int(cc) - 1), step)
         lock.signal(); lock.unlock()
+        if kept { paint() }
+    }
+
+    /// a press sets the level to 0.0 dB (Marko, 25.12.2026: "when I press the knob so the level is resetting to 0")
+    private func pressed(_ source: MIDIEndpointRef, _ note: UInt8) {
+        guard note < 16, e16Resets(control: Int(note)) else { return }      // Remote Mode: note 0 ... 15 = knob 1 ... 16
+        let track = e16Track(control: Int(note))
+        lock.lock()
+        guard live, gate.accepts(source, note + 1, at: CACurrentMediaTime()) else { lock.unlock(); return }     // the turns' number
+        let kept = knobs.press(track: track)
+        lock.signal(); lock.unlock()
+        log("E16: knob \(note + 1) pressed, track \(track)" + (kept ? " to 0 dB" : ": no such track"))
         if kept { paint() }
     }
 
@@ -261,7 +266,7 @@ struct E16Switch: View {
         .onTapGesture { e16.flip() }
         .overlay(RightClick { panel = true })
         .popover(isPresented: $panel, arrowEdge: .bottom) { E16LightPanel() }
-        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. Click: off. Right click: the E16's lights."
+        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Click: off. Right click: the E16's lights."
                      : "Click: the E16 works here, each knob sets the level of the clip under the playhead on its audio track. Right click: the E16's lights.")
         .axButton("E16", id: "e16", value: e16.on ? "on" : "off") { e16.flip() }
     }

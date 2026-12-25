@@ -1,7 +1,7 @@
 """e16_clip.py: the levels of the audio clips under the playhead on tracks 1 to 16, read and (with steps) changed, in one call.
-Run by the app through the router (POST /run, file): args = steps as "track:dB,track:dB" (or empty), number of this call, number
+Run by the app through the router (POST /run, file): args = steps as "track:dB,track:=dB" (or empty), number of this call, number
 of a call whose end is unknown (0 = none). Nothing is selected. The new level = the level Resolve has at this moment + the dB
-asked for, kept inside -100 ... +30.
+asked for ("=dB": that level itself, a press of the knob), kept inside -100 ... +30.
 
 result = {"tl": timeline id, "frame", "levels": one for each track there is (None = no clip), "landed": tracks or None,
 "refused": tracks}
@@ -84,14 +84,14 @@ def main(steps, seq, check):
         return {'tl': None, 'frame': None, 'levels': [], 'landed': None, 'refused': []}
     uid = tl.GetUniqueId()
     count = min(16, tl.GetTrackCount('audio'))
-    add = {int(n): float(dB) for n, dB in (s.split(':') for s in steps.split(',') if s)}
+    add = {int(n): dB for n, dB in (s.split(':') for s in steps.split(',') if s)}
     out = {'tl': uid, 'frame': None, 'landed': landed(tl, uid, check) if check > 0 else None, 'refused': []}
     lists = {n: clips(tl, uid, n, fresh=n in add) for n in range(1, count + 1)}
     rate = lists[1]['rate'] if lists else 25.0
     frame = out['frame'] = frame_of(tl.GetCurrentTimecode(), rate)
     found = {n: under(c, frame) for n, c in lists.items()}
 
-    todo = {n: (found[n][0], round(max(-100.0, min(30.0, found[n][1] + dB)), 3))
+    todo = {n: (found[n][0], round(max(-100.0, min(30.0, float(dB[1:]) if dB[0] == '=' else found[n][1] + float(dB))), 3))
             for n, dB in add.items() if n in found and found[n][0] is not None}
     if todo:
         with open(INTENT + '.tmp', 'w') as fh:
