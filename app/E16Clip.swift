@@ -411,16 +411,15 @@ func e16Colour(_ s: E16State) -> Color {
     return Color(red: c[0], green: c[1], blue: c[2])
 }
 
-/// THE E16 SWITCH, first in the first row (modules/e16-one-owner.md): green = the knobs work here, white = off. Left click: on
-/// and off; right click: the E16's lights (the kit's panel).
+/// THE E16 SWITCH, first in the first row (modules/e16-one-owner.md): THE BADGE of the kit (E16Kit.swift, E16Badge), the same
+/// look as in every app that uses the E16 (his word 26.12.2026: "the same badge as we have on other E16 apps"): lit = the
+/// knobs work here, grey outline = off. Left click: on, and off again; right click: the E16's lights (the kit's panel).
 struct E16Switch: View {
     @ObservedObject var e16: E16Clip
-    @ObservedObject var hub = E16Hub.shared
-    @State private var panel = false
     var body: some View {
-        let other = hub.holder.flatMap { $0 == APP_NAME ? nil : E16Badge.short($0) }
+        let wasOn = e16.on
         HStack(spacing: 4) {
-            Text("E16").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(e16.on ? GREEN : .white)
+            E16Badge(connected: e16.found, onTake: { if wasOn { e16.flip() } })
             if e16.on && !e16.found { Text("NOT FOUND").font(.system(size: 9, weight: .bold)).foregroundColor(AMBER) }
             if e16.on, e16.found, let p = e16.playback, let s = p.state {        // knob 16, in the colour of its ring
                 Text(p.word).font(.system(size: 9, weight: .bold)).foregroundColor(e16Colour(s))
@@ -433,14 +432,9 @@ struct E16Switch: View {
                     .foregroundColor(r.counted ? GREY : .white).lineLimit(1).fixedSize()
                     .help(r.counted ? "Counted by the clock: Resolve is silent while it plays here." : "The playhead, as Resolve says it.")
             }
-            if let other { Text(other).font(.system(size: 9, weight: .bold)).foregroundColor(GREY) }
         }
-        .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
-        .onTapGesture { e16.flip() }
-        .overlay(RightClick { panel = true })
-        .popover(isPresented: $panel, arrowEdge: .bottom) { E16LightPanel() }
-        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 15: press = Edit / Fairlight, turn = the next page. Knob 16: turn left = J, press = K, turn right = L. Click: off. Right click: the E16's lights."
-                     : "Click: the E16 works here, each knob sets the level of the clip under the playhead on its audio track. Right click: the E16's lights.")
-        .axButton("E16", id: "e16", value: e16.on ? "on" : "off") { e16.flip() }
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .help(e16.on ? "Each knob sets the level of the clip under the playhead on its audio track: tracks 1 to 4 down the left column, then 5 to 8, 9 to 12, 13 to 16. A press of the knob: 0 dB. Knob 15: press = Edit / Fairlight, turn = the next page. Knob 16: turn left = J, press = K, turn right = L. Click the badge: off. Right click: the E16's lights."
+                     : "Click the badge: the E16 works here, each knob sets the level of the clip under the playhead on its audio track. Right click: the E16's lights.")
     }
 }
